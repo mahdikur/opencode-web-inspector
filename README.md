@@ -1,0 +1,346 @@
+# OpenCode Inspector
+
+Side panel Chrome untuk [OpenCode V2](https://opencode.ai): pilih elemen di halaman dev lokal, minta OpenCode mengubahnya, dan ikuti prosesnya tanpa berpindah jendela. Percakapan, riwayat, pilihan model, dan konteks elemen tetap ada saat kamu berpindah tab.
+
+![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-211f1d?logo=googlechrome&logoColor=white)
+![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-211f1d?logo=nodedotjs&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-68%20passing-e58a58)
+![Bridge lokal](https://img.shields.io/badge/bridge-127.0.0.1-e58a58)
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/workspace-dark.png" width="260" alt="Percakapan selesai dengan indikator konteks sesi"><br><sub>Percakapan ringkas + konteks sesi</sub></td>
+    <td align="center"><img src="docs/screenshots/processing-dark.png" width="260" alt="Elemen disorot saat OpenCode sedang mengerjakan perubahan"><br><sub>Proses berjalan, elemen disorot</sub></td>
+    <td align="center"><img src="docs/screenshots/element-light.png" width="260" alt="Panel elemen di atas kolom instruksi pada tema terang"><br><sub>Panel elemen di atas prompt</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/page-overlay.png" width="260" alt="Overlay highlight pada elemen di halaman target"><br><sub>Overlay di halaman, bertahan saat refresh</sub></td>
+    <td align="center"><img src="docs/screenshots/model-selector.png" width="260" alt="Pemilih model dan varian dengan backdrop gelap"><br><sub>Pemilih model &amp; varian</sub></td>
+    <td align="center"><img src="docs/screenshots/session-switcher.png" width="260" alt="Daftar sesi dengan backdrop gelap"><br><sub>Daftar sesi</sub></td>
+  </tr>
+</table>
+
+> Screenshot diambil dari demo otomatis dengan bridge tiruan (`toko-demo`, model `Acme Beta Vision`) dan halaman contoh lokal. Tidak ada kredensial asli di dalamnya.
+
+---
+
+## Fitur
+
+- **Pilih elemen, lihat sedang diproses.** Overlay di halaman target mengikuti elemen selama OpenCode mengerjakannya, tetap ada saat halaman di-refresh atau reload HMR, lalu hilang sendiri saat selesai, gagal, atau dihentikan.
+- **Project terdeteksi otomatis.** Tidak ada isian path folder manual. Bridge mencocokkan URL halaman, hostname `.test`, atau port dev server dengan folder di web root, lalu mengingat hasilnya.
+- **Percakapan yang tenang.** Hanya jawaban asisten dan baris aktivitas tool ringkas yang tampil. Proses berpikir tidak dirender; detail input/output tool dibuka saat diklik.
+- **Konteks sesi.** Indikator seperti `12K / 200K` di samping sesi aktif menunjukkan perkiraan token terpakai terhadap context window model, lengkap dengan cincin persentase.
+- **Sesi persisten dan multi-project.** Riwayat lanjut setelah Chrome ditutup, sesi bisa diganti nama, diduplikat (fork), dihapus lokal, atau dilanjutkan dengan ringkasan saat sesi OpenCode lama hilang.
+- **Pemilih model lengkap.** Cari model, filter provider, pilih varian, lihat kapabilitas (`ctx`, `vision`, `reasoning`), dan simpan default per project.
+- **Konteks hemat (delta).** `<element_context>` hanya dikirim saat elemen berubah; screenshot dilampirkan hanya ketika tombol **Screenshot** ditekan.
+- **Bridge menyalakan OpenCode sendiri.** `npm run bridge:start` menjalankan layanan OpenCode headless lewat CLI; aplikasi OpenCode desktop tidak perlu dibuka.
+- **Tema gelap, terang, atau sistem** dengan font Geist dan aksen clay.
+
+---
+
+## Arsitektur
+
+```
+Chrome (Manifest V3)
+┌──────────────────────────────────────────────────────────────┐
+│ Side Panel (React + TypeScript)                              │
+│  ├─ SessionRepository      chrome.storage.local              │
+│  ├─ Timeline cache         IndexedDB                         │
+│  ├─ BridgeClient           WebSocket + token + reconnect     │
+│  └─ Store (Zustand)        timeline, sesi, overlay, konteks  │
+│ Service worker: buka side panel, relay seleksi, overlay      │
+│ Content scripts: picker elemen, overlay highlight proses     │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ ws://127.0.0.1:47831/ws
+┌──────────────────────────────▼───────────────────────────────┐
+│ Local Bridge (Node.js)                                       │
+│  ├─ Service.ensure + resolusi CLI → opencode serve --service │
+│  ├─ project.locate: URL/port → folder → framework & dev URL  │
+│  ├─ RPC: sesi, model, prompt, diff, izin, konteks sesi       │
+│  └─ Event OpenCode → frame WebSocket ke side panel           │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ OpenCode V2 API (layanan lokal)
+                       OpenCode v2.x + provider terkonfigurasi
+```
+
+Extension tidak pernah memegang API key provider. Bridge menemukan layanan OpenCode lokal, menyalakannya bila belum berjalan, membaca filesystem untuk mendeteksi project, dan menormalkan event sebelum dikirim ke side panel. Side panel hanya menyimpan URL WebSocket dan token bridge.
+
+---
+
+## Prasyarat
+
+- **Node.js 20+** (diuji di Node 22).
+- **OpenCode V2** terpasang dengan provider/model sudah dikonfigurasi. CLI `opencode` tersedia di PATH; bridge bisa menyalakan layanan headless-nya sendiri.
+- **Chrome 116+** (Side Panel API; diuji di Chromium 161 / Chrome for Testing).
+- Windows, macOS, atau Linux. Bridge harus berjalan di komputer yang sama dengan folder project dan dev server.
+
+---
+
+## Mulai Cepat
+
+<img src="docs/screenshots/onboarding.png" width="220" align="right" alt="Layar onboarding OpenCode Inspector">
+
+```bash
+git clone https://github.com/mahdikur/opencode-web-inspector.git
+cd opencode-web-inspector
+
+# 1. Install dependensi
+npm install
+
+# 2. Build extension
+npm run ext:build
+
+# 3. Jalankan Local Bridge (biarkan terminal terbuka)
+npm run bridge:start
+```
+
+Bridge mencetak:
+
+```
+  OpenCode Inspector — Local Bridge
+  ────────────────────────────────────────────────
+  WebSocket : ws://127.0.0.1:47831/ws
+  Health    : http://127.0.0.1:47831/health
+  Token     : <token acak>
+  Config    : C:\Users\<nama>\.opencode-inspector\bridge.json
+```
+
+Lalu di Chrome:
+
+1. Buka `chrome://extensions`, aktifkan **Developer mode**, klik **Load unpacked**, pilih folder `extension/dist`.
+2. Pin ikon **OpenCode Inspector** dan klik ikonnya. Side panel terbuka dan tetap terbuka saat berpindah tab.
+3. Klik ikon **Pengaturan** (gerigi) di header:
+   - **Koneksi**: isi `ws://127.0.0.1:47831/ws` dan tempel **Token** dari terminal bridge, lalu klik **Simpan & sambung ulang**. Indikator **Bridge** dan **OpenCode** berubah hijau.
+   - **Project**: tidak perlu diisi. Buka halaman project lokal di tab aktif (mis. `http://localhost/nama-project/...` atau `http://localhost:5173`) dan project akan terdeteksi otomatis.
+   - Tutup Pengaturan. Sesi pertama dibuat otomatis.
+4. Di halaman project, klik **Pilih elemen** di atas kolom instruksi, klik elemen di halaman, tulis instruksi, lalu tekan **Enter**.
+5. Ganti model lewat tombol model di kiri bawah kolom instruksi.
+
+**Harian:** jalankan `npm run bridge:start` (kalau belum berjalan), klik ikon extension, selesai. Sesi, riwayat, model, dan pengaturan tersimpan otomatis.
+
+> `.npmrc` berisi `legacy-peer-deps=true` untuk menghindari masalah resolusi peer npm pada kombinasi paket saat ini.
+
+---
+
+## Pemakaian
+
+### Deteksi project otomatis
+
+Deteksi berjalan saat bridge tersambung, saat berpindah atau me-refresh tab, saat memilih elemen, dan saat mengirim instruksi. Urutannya:
+
+1. **Path URL → folder.** `http://localhost/iaminagroup_app/sbm_bigdata` mencari folder `iaminagroup_app` (lalu subfoldernya) di web root umum: `C:\laragon\www`, `C:\xampp\htdocs`, `C:\wamp64\www`, `/var/www/html`, `~/Sites`, dan folder induk dari lokasi bridge dijalankan.
+2. **Hostname → folder.** `http://my-project.test` mencari folder `my-project`, `my_project`, atau `myproject`.
+3. **Port → project.** Untuk dev server tanpa path seperti `http://localhost:5173`, bridge mencocokkan proses yang mendengarkan di port itu (`netstat` + command line di Windows, `lsof`/`ss` di Unix), lalu memindai project di web root yang memakai port tersebut (script `dev`/`start`, `vite.config.*`, `.env`, atau port default framework).
+4. **Cache.** Hasil yang pernah ditemukan disimpan di `~/.opencode-inspector/projects.json`.
+
+Project yang belum ketemu bisa diarahkan dengan `INSPECTOR_WEB_ROOTS`. Saat pindah ke halaman project lain, sesi aktif ikut menyesuaikan; sesi lama tetap tersimpan di daftar sesi.
+
+Framework dikenali dari `package.json` / `composer.json` dan file penanda (`artisan`, `index.php`, `wp-config.php`, `index.html`, dll.), lalu bridge mem-probe dev URL untuk status Online/Offline.
+
+### Elemen & highlight proses
+
+- **Pilih elemen / Pilih ulang** menyuntikkan picker ke tab aktif. Picker menangkap `tag`, `id`, `classes`, `selector` CSS unik, teks singkat, atribut terpilih, `rect`, URL/title halaman, dan thumbnail screenshot bila `captureVisibleTab` diizinkan.
+- Panel elemen berada tepat di atas kolom instruksi dan bisa diciutkan. Tombol **Hapus** (X) membersihkan pilihan.
+- Begitu instruksi dikirim, halaman target menampilkan kotak highlight dan label fase (mis. *Menerapkan perubahan*) di elemen tersebut sampai eksekusi selesai, gagal, atau dihentikan. Overlay disimpan service worker di `chrome.storage.session` dan disuntik ulang setelah halaman selesai dimuat, jadi tetap ada saat refresh atau reload HMR. Overlay juga mencari ulang selector-nya bila elemen baru dirender belakangan.
+- Side panel menampilkan penanda `Diproses` di panel elemen dan chip `Disorot` di atas kolom instruksi.
+- Akses situs: `localhost`/`127.0.0.1` diizinkan lewat `host_permissions`; domain dev lain meminta izin Chrome saat tombol ditekan (`optional_host_permissions`).
+
+### Percakapan
+
+- Pesan user tampil dengan chip konteks: Elemen, Screenshot, Konteks tambahan, atau Ringkasan sesi sebelumnya.
+- Balasan asisten hanya menampilkan blok yang bermakna: baris aktivitas tool ringkas (ikon, nama tool, ringkasan path/command, status spinner/check/error) dan teks markdown streaming. Klik baris tool untuk membuka input/output.
+- Konten reasoning tetap diproses untuk menentukan fase, tetapi tidak dirender ke percakapan.
+- Indikator fase heuristik: Menganalisis elemen → Mencari source code → Membaca file → Menyusun perubahan → Menerapkan perubahan → Menjalankan tes → Selesai / Gagal / Dihentikan.
+- **Perubahan file**: bar collapsible di atas composer berisi file termodifikasi (`+additions/−deletions`) dari `session.diff`; tiap balasan juga menampilkan chip file dari snapshot langkah.
+- **Permission card** muncul saat OpenCode meminta izin (`permission.asked`): *Izinkan sekali*, *Selalu izinkan*, *Tolak*.
+- **Sesi OpenCode hilang**: banner muncul dengan riwayat cache tetap terlihat. Tombol **Lanjutkan dengan ringkasan** membuka sesi OpenCode baru yang membawa ringkasan konteks pada instruksi berikutnya.
+
+### Konteks sesi
+
+Indikator di samping judul sesi aktif menampilkan `terpakai / batas context window` (mis. `12K / 200K`) dengan cincin persentase. Nilainya diambil dari `experimental.session.contextUsage` OpenCode lewat RPC `session.context`, lalu disimpan di cache sesi. Indikator diperbarui saat resync, setiap langkah selesai, eksekusi selesai, ganti model, dan saat berpindah sesi. Warna berubah kuning mulai 80% dan merah mulai 95%; tooltip berisi angka token persis.
+
+### Model & sesi
+
+- **Pemilih model** berupa tombol ringkas di kiri bawah kolom instruksi. Popover-nya memakai backdrop gelap + blur seperti dialog Pengaturan, berisi pencarian model, filter provider, daftar model per provider (model nonaktif/deprecated ditandai dan tidak bisa dipilih), chip varian untuk model aktif, tombol refresh, info *Default OpenCode* & *Default project*, serta aksi **Jadikan default project** / **Hapus default**.
+- **Konteks tambahan** dibuka lewat tombol **Konteks** di bar bawah composer; **Screenshot** dilampirkan lewat chip di atas composer. Model tanpa dukungan gambar memblokir lampiran screenshot dengan peringatan; model tanpa tool calling memberi peringatan saat dipilih.
+- **Stop** (saat sesi berjalan) memanggil `session.interrupt`. `Enter` mengirim, `Shift+Enter` baris baru.
+- **Switcher sesi** menampilkan judul, project, waktu update, preview pesan terakhir, status berjalan, dan penanda sesi OpenCode hilang; ada pencarian, **ganti nama**, **duplikat** (fork sesi OpenCode), **hapus salinan lokal**, dan **sesi baru**.
+- **Hapus hanya menghapus salinan lokal** (metadata + cache). Sesi OpenCode di komputer tidak disentuh.
+- **Resume setelah Chrome ditutup**: session dan timeline dimuat dari penyimpanan lokal lalu diverifikasi/disinkronkan dengan OpenCode. Jika sesi OpenCode sudah hilang, banner handoff muncul.
+
+### Keamanan & privasi
+
+- Bridge hanya mendengarkan di `127.0.0.1` (default port `47831`). Frame pertama wajib `auth` dengan token acak 32 karakter yang dibandingkan timing-safe; asal non-browser ditolak kecuali `chrome-extension://` dan `http://localhost`.
+- Token bridge dan konfigurasi tersimpan di `~/.opencode-inspector/bridge.json` (mode 0600), di luar repo. Jangan pernah commit file itu atau menempelkan token asli ke issue/screenshot.
+- Kredensial OpenCode/provider tidak pernah dikirim ke extension; `models.list` hanya meneruskan field aman (tanpa `settings`, `headers`, `body`).
+- Extension tidak menjalankan remote code; markdown dirender tanpa HTML mentah; semua skrip di-bundle dalam paket MV3. Semua data (sesi, timeline, pengaturan) tersimpan lokal di perangkat lewat `chrome.storage.local` dan IndexedDB.
+- Kebijakan privasi untuk listing Chrome Web Store ada di [`docs/privacy-policy.md`](docs/privacy-policy.md).
+
+---
+
+## Konfigurasi Bridge
+
+| Variabel lingkungan | Default | Keterangan |
+|---|---|---|
+| `INSPECTOR_BRIDGE_PORT` | `47831` (atau dari `bridge.json`) | Port HTTP/WS di `127.0.0.1`. |
+| `INSPECTOR_BRIDGE_HOST` | `127.0.0.1` | Alamat bind; biarkan lokal. |
+| `INSPECTOR_BRIDGE_TOKEN` | dari `bridge.json` | Override token, mis. untuk otomasi. |
+| `INSPECTOR_BRIDGE_CONFIG` | `~/.opencode-inspector/bridge.json` | Lokasi file konfigurasi. |
+| `INSPECTOR_WEB_ROOTS` | daftar bawaan | Folder web root dipisah `;` (Windows) atau `:` (Unix). Jika diisi, hanya folder ini yang dipakai untuk deteksi project otomatis. |
+| `INSPECTOR_PROJECT_CACHE` | `~/.opencode-inspector/projects.json` | Lokasi cache hasil deteksi project. |
+| `INSPECTOR_OPENCODE_BIN` | otomatis dari PATH / CLI desktop | Path executable OpenCode (`opencode.exe`, `opencode-cli.exe`) untuk menyalakan layanan headless dari bridge. |
+
+**Port sudah dipakai?** Biasanya bridge lain masih berjalan di terminal lain; pakai yang sudah ada. Untuk bridge kedua di port lain:
+
+```powershell
+# PowerShell
+$env:INSPECTOR_BRIDGE_PORT = 47832; npm run bridge:start
+```
+
+```bash
+# bash / Git Bash
+INSPECTOR_BRIDGE_PORT=47832 npm run bridge:start
+```
+
+Lalu ubah Bridge WebSocket URL di Pengaturan menjadi `ws://127.0.0.1:47832/ws`. Endpoint health: `GET http://127.0.0.1:47831/health` → `{ ok, service, version, opencode: { state, version } }`.
+
+---
+
+## Scripts
+
+| Perintah | Fungsi |
+|---|---|
+| `npm run bridge` | Menjalankan Local Bridge dengan auto-reload (`tsx watch`). |
+| `npm run bridge:start` | Menjalankan bridge tanpa watch. |
+| `npm run ext:build` | Typecheck + build extension ke `extension/dist`. |
+| `npm run ext:dev` | Mode pengembangan Vite + CRXJS (HMR untuk side panel). |
+| `npm run ext:package` | ZIP bersih dari `extension/dist` ke `release/`. |
+| `npm run icons` | Membangun ulang ikon 16/32/48/128 dari `design/icon-source.webp` (memakai `sharp`). |
+| `npm run typecheck` | TypeScript check semua workspace. |
+| `npm test` | Unit test Vitest untuk bridge + extension. |
+| `npm run test:e2e` | E2E Playwright (Chromium + extension unpacked, fake bridge). |
+
+---
+
+## Testing
+
+- **Unit** (`npm test`): 20 test bridge (deteksi project manual, `project.locate` via URL path / hostname / port / cache, resolusi CLI OpenCode di balik shim `.cmd` Windows, auth/RPC/broadcast WebSocket) + 42 test extension (reducer event OpenCode, konversi & merge timeline, context builder, session repository, progress mapper, persistensi `tabId` seleksi).
+- **E2E** (`npm run test:e2e`): 6 test Playwright dengan Chromium persistent context, `extension/dist`, dan fake bridge in-process:
+  1. alur side panel lengkap: onboarding → Pengaturan → streaming teks/tool/reasoning → Stop → ganti model + varian → seleksi elemen → delta konteks elemen → lampiran screenshot → blokir model non-vision → sesi baru/rename/duplikat/fork/hapus/switch + resync → indikator konteks sesi (`12K / 200K` → `128K` → `64K`);
+  2. persistensi sesi, timeline, dan model setelah browser ditutup–dibuka lagi;
+  3. sesi OpenCode hilang → banner → handoff `<session_handoff>` ke sesi OpenCode baru;
+  4. bridge restart → reconnect → resync; token salah → pesan error; token benar → tersambung lagi;
+  5. highlight proses: overlay muncul di elemen target, label fase mengikuti progres, tetap ada setelah halaman di-refresh, lalu hilang saat eksekusi selesai;
+  6. smoke: extension termuat dan side panel tampil.
+
+Screenshot hasil E2E tersimpan di `e2e/screens/` (diabaikan git). Screenshot yang dipakai README ada di `docs/screenshots/`.
+
+---
+
+## Struktur Repositori
+
+```
+opencode-web-inspector/
+├─ packages/protocol/          # Tipe + frame WebSocket + validasi zod (bridge & extension)
+├─ bridge/                     # Local Bridge (Node.js)
+│  └─ src/
+│     ├─ index.ts              # Entry: config, server, shutdown
+│     ├─ opencodeCli.ts        # Resolusi executable CLI OpenCode (shim .cmd, PATH, desktop)
+│     ├─ opencodeHost.ts       # @opencode/client: Service.ensure, RPC, event loop
+│     ├─ projects.ts           # project.detect + project.locate (URL/hostname/port/cache)
+│     ├─ wsServer.ts           # HTTP health + WebSocket auth/RPC/broadcast + heartbeat
+│     ├─ config.ts, errors.ts
+│     └─ *.test.ts
+├─ extension/                  # Chrome MV3 (React 19 + TS + Vite + CRXJS)
+│  ├─ manifest.config.ts
+│  ├─ icons/                   # Ikon PNG 16/32/48/128
+│  └─ src/
+│     ├─ background/index.ts   # Buka side panel, relay seleksi, overlay proses persisten
+│     ├─ content/picker.ts     # Picker elemen minimal (self-contained)
+│     ├─ content/processOverlay.ts # Overlay highlight saat diproses (shadow DOM)
+│     ├─ core/                 # bridgeClient, timeline, context, progress, repo, settings
+│     ├─ app/store.ts          # Zustand store + orkestrasi async
+│     └─ sidepanel/            # App + komponen + styles.css
+├─ e2e/                        # Playwright config, fakeBridge, specs, screens (ignored)
+├─ docs/
+│  ├─ privacy-policy.md        # Draf kebijakan privasi Chrome Web Store
+│  └─ screenshots/             # Screenshot untuk README
+├─ design/                     # Sumber ikon (icon-source.webp → icon-master.png)
+├─ scripts/                    # build-icons.mjs, package-extension.mjs
+└─ README.md
+```
+
+Ikon dibuat dengan `opencode/muse-image-2.0` dari mark OpenCode ditambah bracket inspeksi, lalu di-resize dengan `sharp`.
+
+---
+
+## Pemetaan API OpenCode V2
+
+| Fitur | Operasi OpenCode (via `@opencode/client`) |
+|---|---|
+| Buat sesi | `session.create({ title, model, location: { directory } })` |
+| Cek sesi | `session.get({ sessionID })` → 404 dipetakan ke `exists: false` |
+| Konteks sesi | `experimental.session.contextUsage({ sessionID })` → `estimatedTotal` & `window.limit` |
+| Riwayat | `message.list({ sessionID, limit, order })` |
+| Kirim instruksi | `session.prompt({ sessionID, text, files, metadata, resume: true })` |
+| Stop | `session.interrupt({ sessionID })` |
+| Ganti model | `session.switchModel({ sessionID, model })` lalu `session.get` untuk verifikasi |
+| Rename | `session.update({ sessionID, title })` |
+| Duplikat | `session.fork({ sessionID })` |
+| Modified files | `session.diff({ sessionID })` |
+| Permission | `permission.list`, `permission.reply` |
+| Provider & model | `provider.list`, `model.list`, `model.default` (per `location[directory]`) |
+| Streaming | `event.subscribe({ types: [...] })` → frame `opencode.event` |
+| Project | `project.locate({ url })` dan `project.detect({ directory })` (deteksi filesystem oleh bridge) |
+
+Katalog model pada lokasi baru bisa sesaat kosong saat pemanasan; bridge melakukan retry singkat sebelum cache 30 detik diisi.
+
+### Manajemen konteks & session
+
+- **Session lokal** (`inspector.sessions` di `chrome.storage.local`): `id`, `title`, `projectId/Name`, `directory`, `opencodeSessionId`, `opencodeMissing`, `selectedElement` (termasuk `tabId`), `lastSentElementFingerprint`, `handoffSummary`, `model`, `modifiedFiles`, `diffFiles`, `executionHistory`, `lastMessagePreview`, `contextUsage`, `status`, `needsResync`, `createdAt`, `updatedAt`.
+- **Timeline** di-cache di IndexedDB (`opencode-inspector` / store `timelines`), di-flush saat prompt terkirim, eksekusi selesai, dan handoff.
+- **Sesi OpenCode dibuat malas (lazy)**: `session.create` dipanggil saat instruksi pertama dikirim (atau saat model diganti pada sesi yang sudah punya ID OpenCode). Memilih model sebelumnya hanya menyimpan pilihan lokal.
+- **Judul** otomatis diambil dari instruksi pertama (maks. 52 karakter) lalu disinkronkan ke OpenCode; rename manual dikirim lewat `session.update`.
+- **Delta konteks**: blok `<element_context>` hanya dikirim bila fingerprint (`selector + pageUrl + component`) berubah. Sumber kode tidak pernah dikirim utuh; OpenCode membaca file sendiri lewat tool. `<additional_context>` untuk catatan per instruksi. Screenshot `data:` URL di-downscale (maks. 260 px, JPEG).
+- **Handoff**: ringkasan (judul, elemen terakhir, file termodifikasi, 10 item percakapan terakhir) dikirim sekali sebagai `<session_handoff>` saat sesi OpenCode baru dibuat.
+- **Metadata `metadata.inspector`** disimpan pada pesan OpenCode (tidak terlihat oleh model) agar chip konteks bisa direkonstruksi saat resync.
+- **Resolusi model default**: pilihan sesi → default project → model terakhir dipakai → default OpenCode.
+- **Ganti model** diverifikasi lewat `session.get` setelah `session.switchModel`; UI menampilkan model yang benar-benar diterapkan OpenCode.
+
+### Reconnect & resync
+
+- WebSocket bridge memakai heartbeat aplikasi (server mengirim `ping` tiap 20 detik, client menjawab `pong`); koneksi basi (>55 detik tanpa frame) ditutup lalu disambung ulang.
+- Reconnect memakai exponential backoff + jitter (0,6 dtk → 8 dtk). Token salah menghentikan retry dan menampilkan pesan *"Token ditolak Local Bridge"* sampai kredensial diperbaiki.
+- Bridge menjalankan loop subscribe ke event stream OpenCode; bila layanan OpenCode restart, `Service.ensure()` dijalankan ulang dan status dikirim ke side panel.
+- Event OpenCode bersifat live-only tanpa replay, sehingga setiap `ready` / `server.connected` memicu resync: `session.get`, `session.messages` (200 pesan terbaru, diurutkan ulang), `session.diff`, `permission.list`, lalu digabung dengan item lokal (prompt gagal/tertunda, catatan lokal, assistant yang masih streaming).
+- Event dari sesi non-aktif hanya memperbarui statusnya (`running`/`idle`/`error`/`interrupted`) dan menandai `needsResync`; timeline di-resync saat sesi dibuka.
+
+---
+
+## Batasan Saat Ini & Pengembangan Berikutnya
+
+- **Picker minimal** belum mendeteksi component/source file (field `component: null`) dan thumbnail hanya tersedia bila `captureVisibleTab` diizinkan. Inspector penuh dapat menggantikannya lewat kontrak pesan runtime `{ type: 'inspector:selection', selection }` yang sama.
+- **Highlight proses mengikuti selector CSS**: overlay mencari elemen lewat selector yang ditangkap picker. Kalau framework mengganti nama class/selector setelah HMR, overlay bisa berhenti menemukan elemen sampai selector yang sama muncul lagi. Overlay juga butuh izin akses situs yang sama dengan picker; bila izin dicabut, overlay tidak bisa disuntikkan tetapi side panel tetap bekerja.
+- **Deteksi project otomatis bersifat heuristik**: mengandalkan nama folder di web root, hostname `.test`, proses yang mendengarkan di port, atau konfigurasi port project. Project di luar web root atau dev server dengan port kustom tanpa jejak di config bisa menghasilkan `Project belum terdeteksi`; atur `INSPECTOR_WEB_ROOTS` atau buka URL dengan path yang sama dengan nama folder project. Jika beberapa project memakai port default yang sama, bridge memilih yang penanda project-nya paling baru diperbarui.
+- **Hapus session tidak menghapus sesi OpenCode**; sesi OpenCode lama tetap ada di OpenCode.
+- **Satu side panel per window**: data tersimpan di `chrome.storage.local` / IndexedDB; dua side panel di dua window berbeda tidak sinkron realtime satu sama lain.
+- **Resync mengambil 200 pesan terbaru**; riwayat lebih lama tetap berasal dari cache lokal bila ada.
+- **Fase diturunkan heuristik** dari nama tool OpenCode, sehingga tool kustom bisa tampil dengan label fase yang kurang spesifik.
+- **Auto-start OpenCode** memakai `@opencode/client/service` dengan CLI hasil resolusi bridge (`opencode.exe` di balik shim `opencode.cmd` npm di Windows, `opencode` di PATH Unix, atau CLI desktop sebagai cadangan), lalu menjalankannya sebagai `opencode serve --service` headless. OpenCode desktop tidak perlu dibuka. Jika CLI tidak ditemukan, header OpenCode merah dengan pesan error; set `INSPECTOR_OPENCODE_BIN`.
+- **Tidak memakai `storage.sync`**; semua data lokal di perangkat.
+
+---
+
+## Troubleshooting
+
+| Gejala | Penyebab & solusi |
+|---|---|
+| `Port 47831 sudah dipakai` | Bridge lain masih berjalan (mungkin di terminal lain). Pakai yang sudah berjalan, atau set `INSPECTOR_BRIDGE_PORT` ke port lain lalu sesuaikan URL di Pengaturan. |
+| Pill Bridge merah, *"Token ditolak Local Bridge"* | Token di Pengaturan tidak sama dengan `token` di `~/.opencode-inspector/bridge.json`. Salin ulang dari terminal bridge. |
+| Pill Bridge hijau, OpenCode merah padahal OpenCode desktop tidak dibuka | Bridge menyalakan layanan OpenCode headless sendiri. Cek pesan di tooltip/terminal bridge. Pastikan OpenCode CLI terpasang (`opencode --version` jalan di terminal; di Windows npm hanya membuat `opencode.cmd` dan bridge sudah mencari `opencode.exe` di baliknya), atau set `INSPECTOR_OPENCODE_BIN` ke lokasi `opencode.exe` / `opencode-cli.exe`. Port layanan yang bentrok dengan proses `opencode-cli` lain juga disebut di pesan error. |
+| `Project belum terdeteksi` padahal halaman lokal terbuka | Folder project belum berada di web root yang dipindai (mis. `C:\laragon\www`, `htdocs`, `/var/www`). Jalankan bridge dari dalam web root, buka URL yang memuat nama folder project (`http://localhost/nama-folder/...`), atau set `INSPECTOR_WEB_ROOTS` ke folder induk project. |
+| Project terdeteksi `Unknown` / tanpa dev URL | Folder tidak memiliki dependency framework yang dikenali (mis. hanya `package.json` kosong atau repo non-web). Project tetap bisa dipakai; OpenCode tetap bekerja penuh di folder tersebut. |
+| Tombol Pilih elemen memunculkan pesan izin | Chrome meminta izin akses ke origin halaman (selain localhost) saat pertama kali; setujui dialog izin. Halaman `chrome://`, Web Store, atau PDF internal tidak bisa diinspeksi. |
+| Screenshot tidak muncul | `captureVisibleTab` tidak diizinkan untuk halaman/konteks tersebut; elemen tetap terkirim tanpa thumbnail. |
+| Model tidak muncul setelah ganti project | Klik tombol refresh di popover model atau tunggu `models.list` selesai (bridge retry otomatis untuk lokasi baru). |
+| Session menampilkan *"Sesi OpenCode tidak ditemukan"* | Sesi OpenCode sudah dihapus/di-reset. Klik **Lanjutkan dengan ringkasan** untuk melanjutkan di sesi OpenCode baru. |

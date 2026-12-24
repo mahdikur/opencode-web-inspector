@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.DS_Store
+.vite/
+playwright-report/
+test-results/
+e2e/screens/
+e2e/test-results/
+e2e/playwright-report/
+release/
+*.crx
+*.pem
+.env
+.env.*
