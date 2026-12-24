@@ -119,6 +119,50 @@ export interface SessionContextUsage {
   compacted: boolean;
 }
 
+/* ------------------------------ Forms ------------------------------- */
+
+export interface QuestionOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export type QuestionFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'multiselect';
+
+export interface QuestionField {
+  key: string;
+  type: QuestionFieldType;
+  title?: string;
+  description?: string;
+  required?: boolean;
+  options?: QuestionOption[];
+  /** Free-form alternative answer is allowed alongside the options. */
+  custom?: boolean;
+  placeholder?: string;
+  default?: string | number | boolean | string[];
+  min?: number;
+  max?: number;
+  minItems?: number;
+  maxItems?: number;
+}
+
+export type FormAnswerValue = string | number | boolean | string[];
+export type FormAnswer = Record<string, FormAnswerValue>;
+
+/**
+ * A pending OpenCode V2 form. The built-in `question` tool is delivered as a
+ * form with metadata.kind === "question"; other forms (e.g. provider setup) use
+ * the same shape.
+ */
+export interface QuestionForm {
+  id: string;
+  sessionID: string;
+  title: string;
+  kind?: string;
+  toolMessageId?: string;
+  fields: QuestionField[];
+}
+
 export interface OpenCodeMessage {
   id: string;
   type: string;
@@ -212,6 +256,9 @@ export const FORWARDED_OPENCODE_EVENTS = [
   'session.idle',
   'permission.asked',
   'permission.replied',
+  'form.created',
+  'form.replied',
+  'form.cancelled',
   'session.inbox.delivered',
   'session.inbox.enqueued',
   'session.inbox.cancelled',
@@ -245,6 +292,9 @@ export interface RpcMap {
     params: { sessionId: string; requestId: string; decision: PermissionDecision; message?: string };
     result: { ok: boolean };
   };
+  'form.list': { params: { sessionId: string }; result: { forms: QuestionForm[] } };
+  'form.reply': { params: { sessionId: string; formId: string; answer: FormAnswer }; result: { ok: boolean } };
+  'form.cancel': { params: { sessionId: string; formId: string; message?: string }; result: { ok: boolean } };
 }
 
 export type RpcMethod = keyof RpcMap;
@@ -268,6 +318,9 @@ export const RPC_METHODS = [
   'session.diff',
   'permission.list',
   'permission.reply',
+  'form.list',
+  'form.reply',
+  'form.cancel',
 ] as const satisfies readonly RpcMethod[];
 
 export type BridgeErrorCode =
@@ -330,4 +383,96 @@ export function isRpcMethod(value: string): value is RpcMethod {
 export function modelRefEquals(a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean {
   if (!a || !b) return false;
   return a.providerID === b.providerID && a.id === b.id && (a.variant ?? '') === (b.variant ?? '');
+}
+
+/* --------------------------- Form validation ----------------------- */
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function normalizeFieldType(value: unknown): QuestionFieldType {
+  return value === 'number' || value === 'integer' || value === 'boolean' || value === 'multiselect'
+    ? value
+    : 'string';
+}
+
+/**
+ * Normalizes a raw OpenCode V2 form (from `session.form.list` or a
+ * `form.created` event) into the wire shape used by the side panel.
+ * Hidden and `external` fields are dropped; unsupported kinds fall back to text.
+ */
+export function normalizeQuestionForm(raw: unknown): QuestionForm | null {
+  const obj = recordOf(raw);
+  if (!obj) return null;
+  const id = typeof obj.id === 'string' ? obj.id : '';
+  const sessionID = typeof obj.sessionID === 'string' ? obj.sessionID : '';
+  if (!id || !sessionID) return null;
+
+  const metadata = recordOf(obj.metadata);
+  const kind = metadata && typeof metadata.kind === 'string' ? metadata.kind : undefined;
+  const tool = metadata ? recordOf(metadata.tool) : null;
+  const toolMessageId = tool && typeof tool.messageID === 'string' ? tool.messageID : undefined;
+  const isQuestion = kind === 'question';
+
+  const rawFields = Array.isArray(obj.fields) ? obj.fields : [];
+  const fields: QuestionField[] = [];
+  for (const rawField of rawFields) {
+    const field = recordOf(rawField);
+    if (!field) continue;
+    const key = typeof field.key === 'string' ? field.key : '';
+    if (!key || field.hidden === true) continue;
+    if (field.type === 'external') continue;
+
+    const normalized: QuestionField = { key, type: normalizeFieldType(field.type) };
+    if (typeof field.title === 'string' && field.title.trim()) normalized.title = field.title.trim();
+    if (typeof field.description === 'string' && field.description.trim()) normalized.description = field.description.trim();
+    if (field.required === true || (isQuestion && field.required !== false)) normalized.required = true;
+    if (field.custom === true) normalized.custom = true;
+    if (typeof field.placeholder === 'string' && field.placeholder) normalized.placeholder = field.placeholder;
+
+    if (Array.isArray(field.options)) {
+      const options: QuestionOption[] = [];
+      for (const rawOption of field.options) {
+        const option = recordOf(rawOption);
+        if (!option) continue;
+        const label = typeof option.label === 'string' ? option.label : '';
+        const value = typeof option.value === 'string' ? option.value : label;
+        if (!value) continue;
+        options.push({
+          value,
+          label: label || value,
+          ...(typeof option.description === 'string' && option.description ? { description: option.description } : {}),
+        });
+      }
+      if (options.length) normalized.options = options;
+    }
+
+    if (
+      typeof field.default === 'string' ||
+      typeof field.default === 'number' ||
+      typeof field.default === 'boolean'
+    ) {
+      normalized.default = field.default;
+    } else if (Array.isArray(field.default)) {
+      normalized.default = field.default.filter((entry): entry is string => typeof entry === 'string');
+    }
+    if (typeof field.minimum === 'number' && Number.isFinite(field.minimum)) normalized.min = field.minimum;
+    if (typeof field.maximum === 'number' && Number.isFinite(field.maximum)) normalized.max = field.maximum;
+    if (typeof field.minItems === 'number' && Number.isFinite(field.minItems)) normalized.minItems = field.minItems;
+    if (typeof field.maxItems === 'number' && Number.isFinite(field.maxItems)) normalized.maxItems = field.maxItems;
+    fields.push(normalized);
+  }
+  if (!fields.length) return null;
+
+  return {
+    id,
+    sessionID,
+    title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'OpenCode',
+    ...(kind ? { kind } : {}),
+    ...(toolMessageId ? { toolMessageId } : {}),
+    fields,
+  };
 }

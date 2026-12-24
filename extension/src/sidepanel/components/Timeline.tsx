@@ -45,6 +45,7 @@ export function Timeline() {
   const timeline = useInspector((s) => s.timeline);
   const timelineLoading = useInspector((s) => s.timelineLoading);
   const timelineLoadedFor = useInspector((s) => s.timelineLoadedFor);
+  const pendingForms = useInspector((s) => s.pendingForms);
   const settings = useInspector((s) => s.settings);
   const project = useInspector((s) => s.project);
   const setSettingsOpen = useInspector((s) => s.setSettingsOpen);
@@ -108,7 +109,9 @@ export function Timeline() {
   } else {
     const lastItem = timeline[timeline.length - 1];
     const waitingForAssistant =
-      session.status === 'running' && (!lastItem || (lastItem.kind === 'user' && lastItem.state !== 'failed'));
+      session.status === 'running' &&
+      pendingForms.length === 0 &&
+      (!lastItem || (lastItem.kind === 'user' && lastItem.state !== 'failed'));
     content = (
       <>
         {session.opencodeMissing ? (

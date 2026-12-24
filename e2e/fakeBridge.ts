@@ -107,6 +107,7 @@ export class FakeBridge {
   calls: RpcCall[] = [];
   sessions = new Map<string, FakeSession>();
   messagesBySession = new Map<string, any[]>();
+  formsBySession = new Map<string, any[]>();
   missingSessions = new Set<string>();
   project = {
     id: 'proj_demo',
@@ -380,6 +381,18 @@ export class FakeBridge {
         return { requests: [] };
       case 'permission.reply':
         return { ok: true };
+      case 'form.list':
+        return { forms: this.formsBySession.get(params.sessionId) ?? [] };
+      case 'form.reply': {
+        const forms = this.formsBySession.get(params.sessionId);
+        if (forms) this.formsBySession.set(params.sessionId, forms.filter((form) => form.id !== params.formId));
+        return { ok: true };
+      }
+      case 'form.cancel': {
+        const forms = this.formsBySession.get(params.sessionId);
+        if (forms) this.formsBySession.set(params.sessionId, forms.filter((form) => form.id !== params.formId));
+        return { ok: true };
+      }
       default:
         throw this.error('not_supported', `Unknown method ${method}`);
     }

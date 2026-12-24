@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
   modelRefEquals,
+  normalizeQuestionForm,
   type BridgeEvent,
   type FileDiffInfo,
+  type FormAnswer,
   type LinkState,
   type ModelInfo,
   type ModelRef,
@@ -12,6 +14,7 @@ import {
   type PermissionRequest,
   type ProjectContext,
   type ProviderInfo,
+  type QuestionForm,
 } from '@inspector/protocol';
 import { BridgeClient, BridgeRpcError } from '../core/bridgeClient';
 import { buildPrompt, type BuiltPrompt } from '../core/context';
@@ -109,6 +112,7 @@ export interface InspectorState {
   modelsError?: string;
   modelSelectorOpen: boolean;
   pendingPermissions: PermissionRequest[];
+  pendingForms: QuestionForm[];
   picking: boolean;
   composerDraft: string;
   toasts: ToastMessage[];
@@ -135,6 +139,8 @@ export interface InspectorActions {
   selectModel: (ref: ModelRef) => Promise<void>;
   setProjectDefaultModel: (ref: ModelRef | null) => void;
   replyPermission: (requestId: string, decision: PermissionDecision) => Promise<void>;
+  replyForm: (formId: string, answer: FormAnswer) => Promise<void>;
+  cancelForm: (formId: string, message?: string) => Promise<void>;
   acceptHandoff: () => Promise<void>;
   resyncActiveSession: (reason?: string) => Promise<void>;
   reconnectBridge: () => void;
@@ -212,6 +218,7 @@ const INITIAL_STATE: InspectorState = {
   modelsError: undefined,
   modelSelectorOpen: false,
   pendingPermissions: [],
+  pendingForms: [],
   picking: false,
   composerDraft: '',
   toasts: [],
@@ -535,6 +542,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       timelineLoadedFor: session.id,
       timelineLoading: false,
       pendingPermissions: [],
+      pendingForms: [],
       syncing: false,
     }));
     void timelineStore?.save(session.id, []).catch(() => undefined);
@@ -761,7 +769,16 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       void get().resyncActiveSession('server-connected');
       return;
     }
-    const opencodeId = typeof data.sessionID === 'string' ? data.sessionID : undefined;
+    const formPayload =
+      type === 'form.created' && data.form && typeof data.form === 'object' && !Array.isArray(data.form)
+        ? (data.form as Record<string, unknown>)
+        : null;
+    const opencodeId =
+      typeof data.sessionID === 'string'
+        ? data.sessionID
+        : formPayload && typeof formPayload.sessionID === 'string'
+          ? formPayload.sessionID
+          : undefined;
     if (!opencodeId) return;
     const session = findSessionByOpencodeId(opencodeId);
     if (!session) return;
@@ -785,6 +802,27 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       case 'permission.replied': {
         const requestId = typeof data.requestID === 'string' ? data.requestID : undefined;
         if (requestId) set((s) => ({ pendingPermissions: s.pendingPermissions.filter((p) => p.id !== requestId) }));
+        break;
+      }
+      case 'form.created': {
+        const form = normalizeQuestionForm(data.form);
+        if (!form) break;
+        if (!isActive) {
+          if (session.status !== 'running') {
+            patchSession(session.id, (s) => ({ ...s, status: 'running', needsResync: true }), { persist: true });
+          }
+          break;
+        }
+        set((s) => ({ pendingForms: [...s.pendingForms.filter((f) => f.id !== form.id), form] }));
+        break;
+      }
+      case 'form.replied':
+      case 'form.cancelled': {
+        const formId =
+          typeof data.id === 'string' ? data.id : typeof data.formID === 'string' ? data.formID : undefined;
+        if (formId && isActive) {
+          set((s) => ({ pendingForms: s.pendingForms.filter((f) => f.id !== formId) }));
+        }
         break;
       }
       case 'session.model.selected': {
@@ -827,7 +865,10 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           { persist: true },
         );
         syncProcessingOverlay(session.id);
-        if (isActive) pushToast('warning', 'Sesi OpenCode dihapus. Klik "Lanjutkan dengan ringkasan" untuk melanjutkan.');
+        if (isActive) {
+          set({ pendingForms: [] });
+          pushToast('warning', 'Sesi OpenCode dihapus. Klik "Lanjutkan dengan ringkasan" untuk melanjutkan.');
+        }
         break;
       }
       case 'session.execution.started': {
@@ -940,15 +981,16 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           (s) => ({ ...s, opencodeMissing: true, status: 'idle', needsResync: false, contextUsage: undefined }),
           { persist: true },
         );
-        set({ syncing: false, timelineLoading: false });
+        set({ syncing: false, timelineLoading: false, pendingForms: [] });
         syncProcessingOverlay(sessionId);
         return;
       }
 
-      const [messagesRes, diffRes, permRes] = await Promise.all([
+      const [messagesRes, diffRes, permRes, formRes] = await Promise.all([
         bridge.rpc('session.messages', { sessionId: opencodeId, limit: 200, order: 'desc' }, { timeoutMs: 45_000 }),
         bridge.rpc('session.diff', { sessionId: opencodeId }).catch(() => ({ files: [] as FileDiffInfo[] })),
         bridge.rpc('permission.list', { sessionId: opencodeId }).catch(() => ({ requests: [] as PermissionRequest[] })),
+        bridge.rpc('form.list', { sessionId: opencodeId }).catch(() => ({ forms: [] as QuestionForm[] })),
       ]);
       if (ticket !== resyncTicket) return;
 
@@ -989,6 +1031,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           timeline: merged,
           timelineLoadedFor: sessionId,
           pendingPermissions: permRes.requests,
+          pendingForms: formRes.forms,
           timelineLoading: false,
           syncing: false,
           // clear pending selection applied via selection message if any
@@ -1004,6 +1047,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       if (err instanceof BridgeRpcError) {
         if (err.code === 'session_not_found') {
           patchSession(sessionId, (s) => ({ ...s, opencodeMissing: true, status: 'idle', needsResync: false }), { persist: true });
+          if (get().activeSessionId === sessionId) set({ pendingForms: [] });
           syncProcessingOverlay(sessionId);
           return;
         }
@@ -1292,6 +1336,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         timelineLoadedFor: null,
         timelineLoading: true,
         pendingPermissions: [],
+        pendingForms: [],
         syncing: false,
         modelSelectorOpen: false,
       });
@@ -1343,7 +1388,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
 
       if (wasActive) {
         if (nextActiveId) {
-          set({ timeline: [], timelineLoadedFor: null, timelineLoading: true, pendingPermissions: [], syncing: false, modelSelectorOpen: false });
+          set({ timeline: [], timelineLoadedFor: null, timelineLoading: true, pendingPermissions: [], pendingForms: [], syncing: false, modelSelectorOpen: false });
           const items = (await timelineStore?.load(nextActiveId)) ?? [];
           if (get().activeSessionId === nextActiveId) {
             set({ timeline: items, timelineLoadedFor: nextActiveId, timelineLoading: false });
@@ -1357,7 +1402,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
             void get().resyncActiveSession('session-selected');
           }
         } else {
-          set({ timeline: [], timelineLoadedFor: null, pendingPermissions: [], syncing: false, timelineLoading: false });
+          set({ timeline: [], timelineLoadedFor: null, pendingPermissions: [], pendingForms: [], syncing: false, timelineLoading: false });
         }
         if (sessionStore) void sessionStore.remove(STORAGE_KEYS.pendingSelection).catch(() => undefined);
       }
@@ -1398,6 +1443,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         timeline: sourceTimeline,
         timelineLoadedFor: copy.id,
         pendingPermissions: [],
+        pendingForms: [],
         syncing: false,
         modelSelectorOpen: false,
       });
@@ -1643,6 +1689,44 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         pushToast('success', decision === 'reject' ? 'Permintaan izin ditolak.' : 'Izin diberikan ke OpenCode.');
       } catch (err) {
         pushToast('error', `Gagal membalas permintaan izin: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    async replyForm(formId, answer) {
+      const session = active();
+      if (!session?.opencodeSessionId) return;
+      const opencodeId = session.opencodeSessionId;
+      try {
+        await requireBridge().rpc('form.reply', { sessionId: opencodeId, formId, answer }, { timeoutMs: 20_000 });
+        set((s) => ({ pendingForms: s.pendingForms.filter((form) => form.id !== formId) }));
+      } catch (err) {
+        if (err instanceof BridgeRpcError && err.code === 'session_not_found') {
+          patchSession(session.id, (s) => ({ ...s, opencodeMissing: true }), { persist: true });
+          set({ pendingForms: [] });
+          pushToast('warning', 'Sesi OpenCode tidak ditemukan. Jawaban tidak terkirim.');
+          return;
+        }
+        pushToast('error', `Gagal mengirim jawaban: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+
+    async cancelForm(formId, message) {
+      const session = active();
+      if (!session?.opencodeSessionId) return;
+      const opencodeId = session.opencodeSessionId;
+      try {
+        await requireBridge().rpc(
+          'form.cancel',
+          {
+            sessionId: opencodeId,
+            formId,
+            ...(message ? { message } : {}),
+          },
+          { timeoutMs: 20_000 },
+        );
+        set((s) => ({ pendingForms: s.pendingForms.filter((form) => form.id !== formId) }));
+      } catch (err) {
+        pushToast('error', `Gagal melewati pertanyaan: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
 

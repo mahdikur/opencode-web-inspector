@@ -2438,6 +2438,229 @@ button.status-pill:hover {
   color: var(--danger) !important;
 }
 
+/* ------------------------------- Questions --------------------------- */
+
+.question-stack {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  max-height: 54vh;
+  overflow-y: auto;
+}
+
+.question-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 12px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-border);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-soft);
+}
+
+.question-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.question-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--accent-strong);
+}
+
+.question-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.question-eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--accent-strong);
+}
+
+.question-title {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.question-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  text-wrap: pretty;
+}
+
+.question-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.question-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.question-field-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.question-field-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  text-wrap: pretty;
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.1s ease;
+}
+
+.question-option:hover {
+  background: var(--bg-elev);
+  border-color: var(--border-strong);
+}
+
+.question-option:active {
+  transform: translateY(1px);
+}
+
+.question-option.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.question-mark {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  color: var(--accent-contrast);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.question-mark.square {
+  border-radius: 4px;
+}
+
+.question-option.selected .question-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.question-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.question-option-label {
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.question-option-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.question-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.question-input:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.question-input:focus-visible {
+  outline: none;
+}
+
+.question-input::placeholder {
+  color: var(--text-faint);
+}
+
+.question-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+.question-actions .btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
 /* -------------------------------- Composer --------------------------- */
 
 .composer-wrap {

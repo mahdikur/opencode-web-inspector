@@ -217,6 +217,14 @@ export const MessageIcon = (p: IconProps) => (
   </Svg>
 );
 
+export const QuestionIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.3 9.4a2.8 2.8 0 0 1 5.4.9c0 1.8-2.7 2.1-2.7 3.9" />
+    <path d="M12 17.3v.1" />
+  </Svg>
+);
+
 export const RotateIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />

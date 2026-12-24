@@ -2,6 +2,7 @@ import { OpenCode } from '@opencode/client';
 import type { OpenCodeClient } from '@opencode/client';
 import { Service } from '@opencode/client/service';
 import type { Endpoint } from '@opencode/client/service';
+import { normalizeQuestionForm } from '@inspector/protocol';
 import {
   FORWARDED_OPENCODE_EVENTS,
   type BridgeErrorShape,
@@ -10,6 +11,7 @@ import {
   type BridgeErrorCode,
   type CreatedSession,
   type FileDiffInfo,
+  type FormAnswer,
   type MessagesResult,
   type ModelInfo,
   type ModelRef,
@@ -21,6 +23,7 @@ import {
   type ProjectContext,
   type PromptFileAttachment,
   type ProviderInfo,
+  type QuestionForm,
   type RpcMethod,
   type RpcParams,
   type RpcResult,
@@ -88,6 +91,17 @@ const paramSchemas = {
     sessionId: z.string().min(1),
     requestId: z.string().min(1),
     decision: z.enum(['once', 'always', 'reject']),
+    message: z.string().max(2000).optional(),
+  }),
+  'form.list': z.object({ sessionId: z.string().min(1) }),
+  'form.reply': z.object({
+    sessionId: z.string().min(1),
+    formId: z.string().min(1),
+    answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
+  }),
+  'form.cancel': z.object({
+    sessionId: z.string().min(1),
+    formId: z.string().min(1),
     message: z.string().max(2000).optional(),
   }),
 } satisfies Record<RpcMethod, z.ZodTypeAny>;
@@ -440,6 +454,12 @@ export class OpenCodeHost {
         return this.listPermissions(params as RpcParams<'permission.list'>);
       case 'permission.reply':
         return this.replyPermission(params as RpcParams<'permission.reply'>);
+      case 'form.list':
+        return this.listForms(params as RpcParams<'form.list'>);
+      case 'form.reply':
+        return this.replyForm(params as RpcParams<'form.reply'>);
+      case 'form.cancel':
+        return this.cancelForm(params as RpcParams<'form.cancel'>);
       default: {
         const exhaustive: never = method;
         throw new BridgeError('not_supported', `Method tidak dikenal: ${String(exhaustive)}`);
@@ -629,6 +649,39 @@ export class OpenCodeHost {
           message: p.message,
         })),
       };
+    });
+  }
+
+  private async listForms(params: RpcParams<'form.list'>): Promise<{ forms: QuestionForm[] }> {
+    return this.call(async (client) => {
+      const list = await client.session.form.list({ sessionID: params.sessionId });
+      const raw = Array.isArray(list) ? list : [];
+      const forms = raw
+        .map((entry) => normalizeQuestionForm(entry))
+        .filter((entry): entry is QuestionForm => entry !== null);
+      return { forms };
+    });
+  }
+
+  private async replyForm(params: RpcParams<'form.reply'>): Promise<{ ok: boolean }> {
+    return this.call(async (client) => {
+      await client.session.form.reply({
+        sessionID: params.sessionId,
+        formID: params.formId,
+        answer: params.answer as FormAnswer,
+      });
+      return { ok: true };
+    });
+  }
+
+  private async cancelForm(params: RpcParams<'form.cancel'>): Promise<{ ok: boolean }> {
+    return this.call(async (client) => {
+      await client.session.form.cancel({
+        sessionID: params.sessionId,
+        formID: params.formId,
+        ...(params.message ? { message: params.message } : {}),
+      });
+      return { ok: true };
     });
   }
 

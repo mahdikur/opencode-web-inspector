@@ -6,6 +6,7 @@ import { ProjectBar } from './components/ProjectBar';
 import { SelectedElementPanel } from './components/SelectedElementPanel';
 import { SessionBar } from './components/SessionBar';
 import { SettingsDialog } from './components/SettingsDialog';
+import { QuestionStack } from './components/QuestionStack';
 import { DiffBar, PermissionStack, Timeline } from './components/Timeline';
 import { Toasts } from './components/Toasts';
 
@@ -41,6 +42,7 @@ export default function App() {
         {!onboarding ? (
           <>
             <DiffBar />
+            <QuestionStack />
             <PermissionStack />
             <SelectedElementPanel />
             <Composer />

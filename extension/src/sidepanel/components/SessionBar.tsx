@@ -19,6 +19,7 @@ import {
 export function SessionBar() {
   const session = useInspector(selectActiveSession);
   const sessions = useInspector((s) => s.sessions);
+  const pendingForms = useInspector((s) => s.pendingForms);
   const syncing = useInspector((s) => s.syncing);
   const activeSessionId = useInspector((s) => s.activeSessionId);
   const selectSession = useInspector((s) => s.selectSession);
@@ -119,8 +120,11 @@ export function SessionBar() {
             </span>
           ) : null}
           {session?.status === 'running' ? (
-            <span className="run-badge">
-              <span className="run-dot" /> Berjalan
+            <span
+              className="run-badge"
+              title={pendingForms.length > 0 ? 'OpenCode menunggu jawabanmu' : undefined}
+            >
+              <span className="run-dot" /> {pendingForms.length > 0 ? 'Menunggu jawaban' : 'Berjalan'}
             </span>
           ) : null}
           {session?.opencodeMissing ? (
