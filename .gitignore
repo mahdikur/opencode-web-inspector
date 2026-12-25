@@ -15,3 +15,6 @@ release/
 *.pem
 .env
 .env.*
+
+# Firefox extension build output
+extension/dist-firefox/

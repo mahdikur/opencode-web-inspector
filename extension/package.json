@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev:firefox": "vite --mode firefox",
+    "build": "tsc --noEmit && vite build && vite build --mode firefox",
+    "build:chrome": "tsc --noEmit && vite build",
+    "build:firefox": "tsc --noEmit && vite build --mode firefox",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -1,3 +1,4 @@
+import { ext } from '../../core/browserApi';
 import { useInspector } from '../../app/store';
 import { ExternalLinkIcon, FolderIcon, RefreshIcon } from './Icons';
 
@@ -78,7 +79,7 @@ export function ProjectBar() {
           type="button"
           className="dev-url"
           title={`Buka ${project.devUrl} di tab baru`}
-          onClick={() => void chrome.tabs.create({ url: project.devUrl! })}
+          onClick={() => void ext.tabs.create({ url: project.devUrl! })}
         >
           <span className="dev-url-text">{project.devUrl.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
           <ExternalLinkIcon size={11} />

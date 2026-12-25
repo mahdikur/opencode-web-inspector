@@ -1,4 +1,5 @@
 import type { AppSettings, ModelPreferences, StoredProjectCache, ThemeSetting } from './types';
+import { ext } from './browserApi';
 import { DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT } from '@inspector/protocol';
 
 export const STORAGE_KEYS = {
@@ -29,18 +30,18 @@ export interface KeyValueStore {
   remove(key: string): Promise<void>;
 }
 
-/** chrome.storage.local / chrome.storage.session adapter. */
+/** WebExtension storage.local / storage.session adapter (Chrome & Firefox). */
 export function createChromeStore(area: 'local' | 'session'): KeyValueStore {
   return {
     async get<T>(key: string): Promise<T | undefined> {
-      const result = await chrome.storage[area].get(key);
+      const result = await ext.storage[area].get(key);
       return result[key] as T | undefined;
     },
     async set(key: string, value: unknown): Promise<void> {
-      await chrome.storage[area].set({ [key]: value });
+      await ext.storage[area].set({ [key]: value });
     },
     async remove(key: string): Promise<void> {
-      await chrome.storage[area].remove(key);
+      await ext.storage[area].remove(key);
     },
   };
 }

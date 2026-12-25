@@ -1,45 +1,79 @@
 import { pickerMain } from '../content/picker';
+import { ext } from './browserApi';
 import type { PendingSelection, SelectedElement } from './types';
 
 export type StartPickerResult = { ok: true; tabId: number } | { ok: false; reason: string };
 
-function isInspectableUrl(url: string | undefined): url is string {
-  if (!url) return false;
-  return /^https?:\/\//i.test(url) || /^http:\/\/localhost/i.test(url);
+/** Cached active-tab info passed in from the UI click handler (keeps the Firefox user gesture). */
+export interface PickerTabTarget {
+  tabId?: number | null;
+  url?: string | null;
 }
 
-export async function startPicker(): Promise<StartPickerResult> {
-  let tab: chrome.tabs.Tab | undefined;
+function isInspectableUrl(url: string | undefined | null): url is string {
+  if (!url) return false;
+  return /^https?:\/\//i.test(url);
+}
+
+/**
+ * Match pattern for a page URL. Ports are intentionally dropped: WebExtension
+ * match patterns ignore ports, and Firefox rejects them in some permission
+ * APIs. E.g. `http://localhost:5173/app` -> `http://localhost/*`.
+ */
+export function originPatternForUrl(url: string): string | null {
   try {
-    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return `${parsed.protocol}//${parsed.hostname}/*`;
   } catch {
-    return { ok: false, reason: 'Tidak dapat membaca tab aktif.' };
+    return null;
   }
-  if (!tab?.id) return { ok: false, reason: 'Tidak ada tab aktif.' };
-  if (!isInspectableUrl(tab.url)) {
-    return { ok: false, reason: 'Halaman browser internal (chrome://, ekstensi, dsb.) tidak bisa diinspeksi.' };
+}
+
+export async function startPicker(target?: PickerTabTarget | null): Promise<StartPickerResult> {
+  let tabId: number | null = typeof target?.tabId === 'number' ? target.tabId : null;
+  let tabUrl: string | null = typeof target?.url === 'string' ? target.url : null;
+
+  // Only query the active tab when the caller has no cached target. Doing this
+  // before permissions.request() would consume Firefox's user-gesture context.
+  if (tabId === null || !tabUrl) {
+    try {
+      const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+      tabId = tab?.id ?? null;
+      tabUrl = tab?.url ?? null;
+    } catch {
+      return { ok: false, reason: 'Tidak dapat membaca tab aktif.' };
+    }
+  }
+  if (tabId === null) return { ok: false, reason: 'Tidak ada tab aktif.' };
+  if (!isInspectableUrl(tabUrl)) {
+    return {
+      ok: false,
+      reason: 'Halaman browser internal (chrome://, about:, ekstensi, dsb.) tidak bisa diinspeksi.',
+    };
   }
 
-  let originPattern: string;
-  try {
-    const url = new URL(tab.url);
-    originPattern = `${url.protocol}//${url.host}/*`;
-  } catch {
+  const originPattern = originPatternForUrl(tabUrl);
+  if (!originPattern) {
     return { ok: false, reason: 'URL tab tidak valid.' };
   }
 
+  // Must stay the first awaited call for a cached target: Firefox only allows
+  // permissions.request() directly inside a user input handler.
   try {
-    const granted = await chrome.permissions.request({ origins: [originPattern] });
+    const granted = await ext.permissions.request({ origins: [originPattern] });
     if (!granted) {
       return { ok: false, reason: 'Izin akses ke situs ini diperlukan untuk memilih elemen.' };
     }
-  } catch {
-    return { ok: false, reason: 'Tidak bisa meminta izin akses situs ini.' };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: `Tidak bisa meminta izin akses situs ini: ${detail}` };
   }
 
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: pickerMain });
-    return { ok: true, tabId: tab.id };
+    await ext.scripting.executeScript({ target: { tabId }, func: pickerMain });
+    return { ok: true, tabId };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `Halaman ini tidak dapat diinspeksi: ${detail}` };
@@ -53,9 +87,9 @@ export async function startPicker(): Promise<StartPickerResult> {
  */
 export async function captureSelectionThumbnail(selection: PendingSelection): Promise<string | null> {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
     if (!tab?.windowId) return null;
-    const full = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 72 });
+    const full = await ext.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 72 });
     if (!full) return null;
 
     const bitmap = await createImageBitmap(await (await fetch(full)).blob());

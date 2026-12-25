@@ -1,7 +1,7 @@
 /**
  * Minimal built-in element picker. This function is injected into the page via
- * chrome.scripting.executeScript({ func: pickerMain }), so it MUST stay fully
- * self-contained (no imports or references to outer scope).
+ * the scripting API's executeScript({ func: pickerMain }), so it MUST stay
+ * fully self-contained (no imports or references to outer scope).
  *
  * It is a stand-in for the full visual inspector: it only picks an element and
  * reports tag/id/classes/selector/rect. A richer inspector can later replace it
@@ -186,7 +186,10 @@ export function pickerMain(): void {
 
   function sendMessageSafely(payload: unknown): void {
     try {
-      const result = chrome.runtime.sendMessage(payload) as unknown as Promise<unknown> | undefined;
+      // Injected into the content-script sandbox: prefer `browser` (promise
+      // based in Firefox) and fall back to `chrome` in Chromium browsers.
+      const api = (globalThis as unknown as { browser?: typeof chrome }).browser ?? chrome;
+      const result = api.runtime.sendMessage(payload) as unknown as Promise<unknown> | undefined;
       if (result && typeof result.catch === 'function') result.catch(() => undefined);
     } catch {
       /* extension context invalidated */

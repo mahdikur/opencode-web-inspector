@@ -1,6 +1,6 @@
 /**
  * Persistent processing highlight. This function is injected into the page via
- * chrome.scripting.executeScript({ func: processOverlayMain, args: [payload] }),
+ * the scripting API's executeScript({ func: processOverlayMain, args: [payload] }),
  * so it MUST stay fully self-contained (no imports or outer-scope references).
  *
  * The background worker re-injects it after a page reload while the run is still
@@ -179,6 +179,11 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
     measureTag();
   }
 
+  function runtimeApi(): typeof chrome.runtime | undefined {
+    const scope = globalThis as unknown as { browser?: typeof chrome; chrome?: typeof chrome };
+    return (scope.browser ?? scope.chrome)?.runtime;
+  }
+
   function cleanup(): void {
     if (!active) return;
     active = false;
@@ -187,7 +192,7 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
     if (raf) window.cancelAnimationFrame(raf);
     window.removeEventListener('resize', onResize);
     try {
-      chrome.runtime.onMessage.removeListener(onMessage);
+      runtimeApi()?.onMessage.removeListener(onMessage);
     } catch {
       /* extension context invalidated */
     }
@@ -197,7 +202,7 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
 
   window.addEventListener('resize', onResize);
   try {
-    chrome.runtime.onMessage.addListener(onMessage);
+    runtimeApi()?.onMessage.addListener(onMessage);
   } catch {
     /* extension context invalidated */
   }

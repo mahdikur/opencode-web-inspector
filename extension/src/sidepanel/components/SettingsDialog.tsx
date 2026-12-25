@@ -24,13 +24,11 @@ function SettingsDialogInner() {
   const bridgeError = useInspector((s) => s.bridgeError);
   const opencode = useInspector((s) => s.opencode);
   const project = useInspector((s) => s.project);
-  const projectLoading = useInspector((s) => s.projectLoading);
   const projectError = useInspector((s) => s.projectError);
   const providers = useInspector((s) => s.providers);
   const defaultModel = useInspector((s) => s.defaultModel);
   const setSettingsOpen = useInspector((s) => s.setSettingsOpen);
   const saveConnectionSettings = useInspector((s) => s.saveConnectionSettings);
-  const detectProject = useInspector((s) => s.detectProject);
   const setTheme = useInspector((s) => s.setTheme);
   const setProjectDefaultModel = useInspector((s) => s.setProjectDefaultModel);
 
@@ -145,19 +143,9 @@ function SettingsDialogInner() {
                 </div>
               </div>
             ) : (
-              <p className="field-hint">Belum terdeteksi. Buka halaman project lokal di tab aktif, lalu deteksi ulang.</p>
+              <p className="field-hint">Belum terdeteksi. Buka halaman project lokal di tab aktif; project terdeteksi otomatis.</p>
             )}
             {projectError ? <p className="field-error">{projectError}</p> : null}
-            <div className="settings-actions">
-              <button
-                type="button"
-                className="btn ghost small"
-                disabled={projectLoading}
-                onClick={() => void detectProject({ force: true })}
-              >
-                {projectLoading ? 'Mendeteksi…' : 'Deteksi ulang'}
-              </button>
-            </div>
             <p className="field-hint">
               Project dideteksi otomatis dari URL atau port halaman yang sedang dibuka, jadi tidak perlu mengetik path
               folder. Mengganti halaman ke project lain akan menyesuaikan sesinya sendiri.

@@ -100,8 +100,98 @@ async function authedClient(url: string, token = TOKEN): Promise<Client> {
   return client;
 }
 
+interface HttpClient {
+  clientId: string;
+  next(timeoutMs?: number): Promise<Record<string, unknown>>;
+  send(frame: Record<string, unknown>): Promise<Response>;
+  close(): void;
+}
+
+/** Long-lived NDJSON client for the Firefox-friendly HTTP transport. */
+async function connectHttp(server: RunningBridgeServer, origin?: string): Promise<HttpClient> {
+  const controller = new AbortController();
+  cleanups.push(async () => {
+    controller.abort();
+  });
+  const res = await fetch(`${server.httpUrl}/http/stream`, {
+    signal: controller.signal,
+    headers: origin ? { origin } : undefined,
+  });
+  if (!res.ok || !res.body) throw new Error(`HTTP stream failed: ${res.status}`);
+  const clientId = res.headers.get('x-inspector-client-id');
+  if (!clientId) throw new Error('missing x-inspector-client-id');
+
+  const queue: Record<string, unknown>[] = [];
+  const waiters: Array<(value: Record<string, unknown>) => void> = [];
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const reader = res.body.getReader();
+
+  void (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index = buffer.indexOf('\n');
+        while (index >= 0) {
+          const line = buffer.slice(0, index).trim();
+          buffer = buffer.slice(index + 1);
+          if (line) {
+            const frame = JSON.parse(line) as Record<string, unknown>;
+            const waiter = waiters.shift();
+            if (waiter) waiter(frame);
+            else queue.push(frame);
+          }
+          index = buffer.indexOf('\n');
+        }
+      }
+    } catch {
+      /* stream aborted */
+    }
+  })();
+
+  return {
+    clientId,
+    next(timeoutMs = 3000) {
+      const queued = queue.shift();
+      if (queued) return Promise.resolve(queued);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for HTTP frame')), timeoutMs);
+        waiters.push((value) => {
+          clearTimeout(timer);
+          resolve(value);
+        });
+      });
+    },
+    send(frame) {
+      return fetch(`${server.httpUrl}/http/send?clientId=${encodeURIComponent(clientId)}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain;charset=UTF-8',
+          ...(origin ? { origin } : {}),
+        },
+        body: JSON.stringify(frame),
+      });
+    },
+    close() {
+      controller.abort();
+    },
+  };
+}
+
+async function authedHttpClient(server: RunningBridgeServer, token = TOKEN, origin?: string): Promise<HttpClient> {
+  const client = await connectHttp(server, origin);
+  const authRes = await client.send({ kind: 'auth', token });
+  expect(authRes.status).toBe(204);
+  expect(await client.next()).toMatchObject({ kind: 'ready' });
+  expect((await client.next()).kind).toBe('event');
+  expect((await client.next()).kind).toBe('event');
+  return client;
+}
+
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 describe('bridge WebSocket server', () => {
@@ -168,5 +258,71 @@ describe('bridge WebSocket server', () => {
     client.ws.send(JSON.stringify({ kind: 'req', id: 'x', method: 'status.get' }));
     expect(await client.reader.next()).toEqual({ kind: 'auth_error', reason: 'auth_required' });
     client.ws.close();
+  });
+});
+
+describe('bridge HTTP streaming transport (Firefox)', () => {
+  it('authenticates, handles RPCs and broadcasts events over the NDJSON stream', async () => {
+    const { server, emit } = await startFakeBridge();
+    const client = await authedHttpClient(server, TOKEN, 'moz-extension://11111111-2222-4333-8444-555555555555');
+
+    const reqRes = await client.send({ kind: 'req', id: 'h1', method: 'status.get' });
+    expect(reqRes.status).toBe(204);
+    const statusFrame = await client.next();
+    expect(statusFrame).toMatchObject({ kind: 'res', id: 'h1', ok: true });
+    expect((statusFrame.result as BridgeStatus).opencode.version).toBe('2.6.7');
+
+    emit({ type: 'opencode.event', data: { type: 'session.text.delta', data: { delta: 'Halo' } } });
+    const eventFrame = await client.next();
+    expect(eventFrame).toMatchObject({ kind: 'event', event: { type: 'opencode.event' } });
+
+    // pong keeps the connection alive and produces no response frame
+    const pongRes = await client.send({ kind: 'pong' });
+    expect(pongRes.status).toBe(204);
+    client.close();
+  });
+
+  it('rejects an invalid token and ends the stream', async () => {
+    const { server } = await startFakeBridge();
+    const client = await connectHttp(server);
+    await client.send({ kind: 'auth', token: 'wrong-token-0123456789' });
+    expect(await client.next()).toEqual({ kind: 'auth_error', reason: 'invalid_token' });
+    await expect(client.next(1500)).rejects.toThrow(/Timed out/);
+    client.close();
+  });
+
+  it('enforces the origin allowlist and known client ids', async () => {
+    const { server } = await startFakeBridge();
+    const blocked = await fetch(`${server.httpUrl}/http/stream`, { headers: { origin: 'https://evil.example' } });
+    expect(blocked.status).toBe(403);
+    const blockedSend = await fetch(`${server.httpUrl}/http/send?clientId=abc`, {
+      method: 'POST',
+      headers: { origin: 'https://evil.example', 'content-type': 'text/plain' },
+      body: JSON.stringify({ kind: 'pong' }),
+    });
+    expect(blockedSend.status).toBe(403);
+
+    const valid = await connectHttp(server, 'moz-extension://abc');
+    const unknown = await fetch(`${server.httpUrl}/http/send?clientId=does-not-exist`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ kind: 'pong' }),
+    });
+    expect(unknown.status).toBe(404);
+    valid.close();
+  });
+
+  it('broadcasts the same event to WebSocket and HTTP clients', async () => {
+    const { server, emit } = await startFakeBridge();
+    const wsClient = await authedClient(server.wsUrl);
+    const httpClient = await authedHttpClient(server);
+    emit({ type: 'opencode.event', data: { type: 'session.text.delta', data: { delta: 'dua klien' } } });
+    const wsFrame = await wsClient.reader.next();
+    const httpFrame = await httpClient.next();
+    expect(wsFrame.kind).toBe('event');
+    expect(httpFrame.kind).toBe('event');
+    expect(httpFrame.event).toEqual(wsFrame.event);
+    wsClient.ws.close();
+    httpClient.close();
   });
 });

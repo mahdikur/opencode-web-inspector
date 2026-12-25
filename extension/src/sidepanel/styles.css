@@ -166,7 +166,7 @@ kbd {
   height: 100dvh;
   display: flex;
   flex-direction: column;
-  min-width: 300px;
+  min-width: 0;
   overflow: hidden;
   background-color: var(--bg);
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);

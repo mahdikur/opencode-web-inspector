@@ -17,6 +17,7 @@ import {
   type QuestionForm,
 } from '@inspector/protocol';
 import { BridgeClient, BridgeRpcError } from '../core/bridgeClient';
+import { ext } from '../core/browserApi';
 import { buildPrompt, type BuiltPrompt } from '../core/context';
 import { deriveTitle, formatPhase } from '../core/format';
 import { buildHandoffSummary } from '../core/handoff';
@@ -240,6 +241,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   let lastLocateKey = '';
   let activeTabTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingActiveTabUrl: string | undefined;
+  let activeTabTarget: { tabId: number; url: string } | null = null;
   let contextUsageTimer: ReturnType<typeof setTimeout> | null = null;
   let contextUsageTicket = 0;
   const creatingSessions = new Map<string, Promise<string>>();
@@ -301,7 +303,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
 
   function sendOverlayMessage(message: unknown): void {
     try {
-      const result = chrome.runtime.sendMessage(message) as unknown as Promise<unknown> | undefined;
+      const result = ext.runtime.sendMessage(message) as unknown as Promise<unknown> | undefined;
       if (result && typeof result.catch === 'function') result.catch(() => undefined);
     } catch {
       /* extension context invalidated */
@@ -456,7 +458,12 @@ export const useInspector = create<InspectorStore>()((set, get) => {
 
   async function activeTabUrl(): Promise<string | undefined> {
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id !== undefined && typeof tab.url === 'string' && /^https?:\/\//i.test(tab.url)) {
+        activeTabTarget = { tabId: tab.id, url: tab.url };
+      } else {
+        activeTabTarget = null;
+      }
       return tab?.url;
     } catch {
       return undefined;
@@ -1063,7 +1070,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   function handleRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender): void {
     if (sender.tab) return; // only background broadcasts (avoid duplicates from content scripts)
     if (!message || typeof message !== 'object') return;
-    const msg = message as { type?: string; selection?: unknown; url?: string };
+    const msg = message as { type?: string; selection?: unknown; url?: string; tabId?: unknown };
     if (msg.type === 'inspector:selection') {
       const selection = normalizeSelection(msg.selection);
       if (selection) void capturePendingSelection(selection);
@@ -1071,6 +1078,9 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       // Follow the page the developer is looking at; the bridge decides if it maps to a project.
       if (typeof msg.url !== 'string' || !/^https?:\/\//i.test(msg.url)) return;
       pendingActiveTabUrl = msg.url;
+      if (typeof msg.tabId === 'number') {
+        activeTabTarget = { tabId: msg.tabId, url: msg.url };
+      }
       if (activeTabTimer) clearTimeout(activeTabTimer);
       activeTabTimer = setTimeout(() => {
         activeTabTimer = null;
@@ -1145,6 +1155,9 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           loadSessions(localStore),
           localStore.get<string>(STORAGE_KEYS.activeSessionId),
           sessionStore.get<unknown>(STORAGE_KEYS.pendingSelection).catch(() => undefined),
+          // Prime the active-tab cache so the first picker click uses the
+          // Firefox user-gesture path without awaiting tabs.query().
+          activeTabUrl().catch(() => undefined),
         ]);
 
         applyTheme(settings.theme);
@@ -1202,7 +1215,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           onEvent: handleBridgeEvent,
         });
 
-        chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+        ext.runtime.onMessage.addListener(handleRuntimeMessage);
         bridge.configure(settings.bridgeUrl, settings.token);
       } catch (err) {
         console.error('[OpenCode Inspector] Inisialisasi gagal:', err);
@@ -1482,7 +1495,10 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         }
       }, 60_000);
       try {
-        const res = await startPicker();
+        // Pass the cached active tab so startPicker() reaches
+        // permissions.request() synchronously inside this click handler
+        // (Firefox drops the user gesture after an awaited API call).
+        const res = await startPicker(activeTabTarget);
         if (!res.ok) {
           set({ picking: false });
           if (pickTimeout) {

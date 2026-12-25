@@ -1,30 +1,49 @@
 /**
- * Service worker: opens the side panel from the toolbar icon, relays element
- * selections from the page picker to the side panel, and keeps the in-page
- * "processing" highlight alive while OpenCode is working on an element — even
- * when the page reloads mid-run.
+ * Background entry point (Chrome service worker / Firefox event page).
+ *
+ * - Chrome: opens the Side Panel from the toolbar icon.
+ * - Firefox: toggles the `sidebar_action` panel from the toolbar icon.
+ * - Relays element selections from the page picker to the sidebar.
+ * - Keeps the in-page "processing" highlight alive while OpenCode is working
+ *   on an element — even when the page reloads mid-run.
  */
 
 import { processOverlayMain, type ProcessOverlayPayload } from '../content/processOverlay';
+import { ext } from '../core/browserApi';
 
 const PENDING_SELECTION_KEY = 'inspector.pendingSelection';
 const OVERLAYS_KEY = 'inspector.processingOverlays';
 
 async function configurePanelBehavior(): Promise<void> {
+  // Chrome only: Firefox does not expose `sidePanel`, and `sidebarAction`
+  // panels are toggled from the action click handler below.
+  const sidePanel = ext.sidePanel;
+  if (!sidePanel?.setPanelBehavior) return;
   try {
     // `openPanelOnActionClick` — NOT `openPanelOnActionIconClick` (that name does not exist).
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+    await sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   } catch (err) {
     console.warn('[OpenCode Inspector] Gagal mengatur perilaku side panel:', err);
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+const sidebarAction = ext.sidebarAction;
+if (sidebarAction) {
+  // Firefox requires sidebarAction calls from a user input handler; the
+  // toolbar action's onClicked event is one. toggle() opens and closes it.
+  ext.action.onClicked.addListener(() => {
+    void sidebarAction.toggle().catch((err) => {
+      console.warn('[OpenCode Inspector] Gagal membuka sidebar:', err);
+    });
+  });
+}
+
+ext.runtime.onInstalled.addListener(() => {
   void configurePanelBehavior();
-  void chrome.storage.session.remove(OVERLAYS_KEY).catch(() => undefined);
+  void ext.storage.session.remove(OVERLAYS_KEY).catch(() => undefined);
 });
 
-chrome.runtime.onStartup.addListener(() => {
+ext.runtime.onStartup.addListener(() => {
   void configurePanelBehavior();
 });
 
@@ -80,7 +99,7 @@ function isOverlayMessage(message: unknown): message is OverlayMessage {
 
 async function readOverlays(): Promise<Record<string, StoredOverlay>> {
   try {
-    const stored = await chrome.storage.session.get(OVERLAYS_KEY);
+    const stored = await ext.storage.session.get(OVERLAYS_KEY);
     const value = stored[OVERLAYS_KEY];
     return value && typeof value === 'object' ? (value as Record<string, StoredOverlay>) : {};
   } catch {
@@ -90,7 +109,7 @@ async function readOverlays(): Promise<Record<string, StoredOverlay>> {
 
 async function writeOverlays(overlays: Record<string, StoredOverlay>): Promise<void> {
   try {
-    await chrome.storage.session.set({ [OVERLAYS_KEY]: overlays });
+    await ext.storage.session.set({ [OVERLAYS_KEY]: overlays });
   } catch {
     /* storage.session unavailable: overlay still works for this run */
   }
@@ -111,7 +130,7 @@ function normalizeUrl(url: string): string {
 async function resolveTargetTab(tabId: number | null | undefined, pageUrl: string): Promise<number | null> {
   if (typeof tabId === 'number') {
     try {
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await ext.tabs.get(tabId);
       if (tab) return tabId;
     } catch {
       /* tab is gone; fall back to a URL match */
@@ -120,7 +139,7 @@ async function resolveTargetTab(tabId: number | null | undefined, pageUrl: strin
   if (!pageUrl) return null;
   try {
     const wanted = normalizeUrl(pageUrl);
-    const tabs = await chrome.tabs.query({});
+    const tabs = await ext.tabs.query({});
     const match = tabs.find((tab) => tab.url && normalizeUrl(tab.url) === wanted);
     return match?.id ?? null;
   } catch {
@@ -143,7 +162,7 @@ function toPayload(entry: StoredOverlay): ProcessOverlayPayload {
 
 async function injectOverlay(tabId: number, payload: ProcessOverlayPayload): Promise<boolean> {
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, func: processOverlayMain, args: [payload] });
+    await ext.scripting.executeScript({ target: { tabId }, func: processOverlayMain, args: [payload] });
     return true;
   } catch {
     // No host permission for this tab (for example after the user revoked it).
@@ -153,7 +172,7 @@ async function injectOverlay(tabId: number, payload: ProcessOverlayPayload): Pro
 
 async function pushOverlayToTab(tabId: number, payload: ProcessOverlayPayload | null): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, { type: 'inspector:process-overlay', payload });
+    await ext.tabs.sendMessage(tabId, { type: 'inspector:process-overlay', payload });
   } catch {
     // The tab has no listener (never injected or reloaded): inject the current state directly.
     if (payload) await injectOverlay(tabId, payload);
@@ -202,21 +221,23 @@ async function handleOverlayMessage(message: OverlayMessage): Promise<unknown> {
 
 async function broadcastActiveTab(tabId: number): Promise<void> {
   try {
-    const tab = await chrome.tabs.get(tabId);
+    const tab = await ext.tabs.get(tabId);
     if (!tab.active || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-    chrome.runtime.sendMessage({ type: 'inspector:active-tab', url: tab.url, tabId }).catch(() => undefined);
+    void ext.runtime
+      .sendMessage({ type: 'inspector:active-tab', url: tab.url, tabId, windowId: tab.windowId })
+      .catch(() => undefined);
   } catch {
     /* tab closed */
   }
 }
 
-chrome.tabs.onActivated.addListener(({ tabId }) => {
+ext.tabs.onActivated.addListener(({ tabId }) => {
   void broadcastActiveTab(tabId);
 });
 
 /* ----------------------------- Message router -------------------------- */
 
-chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+ext.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return;
 
   if (isOverlayMessage(message)) {
@@ -236,29 +257,34 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
       tabId,
       receivedAt: Date.now(),
     };
-    void chrome.storage.session.set({ [PENDING_SELECTION_KEY]: pending }).catch(() => undefined);
-    // Broadcast to open side panels. Their listener ignores direct tab messages (sender.tab set),
-    // so this rebroadcast is the single path they handle.
-    chrome.runtime.sendMessage({ type: 'inspector:selection', selection: pending }).catch(() => undefined);
+    void ext.storage.session.set({ [PENDING_SELECTION_KEY]: pending }).catch(() => undefined);
+    // Broadcast to open side panels/sidebars. Their listener ignores direct tab messages
+    // (sender.tab set), so this rebroadcast is the single path they handle.
+    void ext.runtime.sendMessage({ type: 'inspector:selection', selection: pending }).catch(() => undefined);
     sendResponse({ ok: true });
     return;
   }
 
   if (msg.type === 'inspector:picker-cancelled') {
-    chrome.runtime.sendMessage({ type: 'inspector:picker-cancelled' }).catch(() => undefined);
+    void ext.runtime.sendMessage({ type: 'inspector:picker-cancelled' }).catch(() => undefined);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'inspector:picker-started') {
     sendResponse({ ok: true });
   }
 });
 
 /* ------------------------------- Tab events ---------------------------- */
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+ext.tabs.onRemoved.addListener((tabId) => {
   void (async () => {
     try {
-      const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
+      const stored = await ext.storage.session.get(PENDING_SELECTION_KEY);
       const pending = stored[PENDING_SELECTION_KEY] as { tabId?: number | null } | undefined;
       if (pending && pending.tabId === tabId) {
-        await chrome.storage.session.remove(PENDING_SELECTION_KEY);
+        await ext.storage.session.remove(PENDING_SELECTION_KEY);
       }
     } catch {
       /* storage.session may be unavailable in rare cases; ignore */
@@ -278,15 +304,15 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   });
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+ext.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'loading') {
     void (async () => {
       try {
-        const stored = await chrome.storage.session.get(PENDING_SELECTION_KEY);
+        const stored = await ext.storage.session.get(PENDING_SELECTION_KEY);
         const pending = stored[PENDING_SELECTION_KEY] as { tabId?: number | null } | undefined;
         // A page navigation invalidates the selection from that tab.
         if (pending && pending.tabId === tabId) {
-          await chrome.storage.session.remove(PENDING_SELECTION_KEY);
+          await ext.storage.session.remove(PENDING_SELECTION_KEY);
         }
       } catch {
         /* ignore */
@@ -303,7 +329,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     });
   }
 
-  // Let the side panel follow the active page so project detection stays current.
+  // Let the sidebar follow the active page so project detection stays current.
   if (changeInfo.status === 'complete' || changeInfo.url) {
     void broadcastActiveTab(tabId);
   }

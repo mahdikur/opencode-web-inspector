@@ -9,6 +9,8 @@ import {
   type RpcResult,
   type ServerFrame,
 } from '@inspector/protocol';
+import { isFirefox } from './browserApi';
+import { createHttpBridgeSocket } from './httpBridgeSocket';
 import { newId } from './ids';
 
 export class BridgeRpcError extends Error {
@@ -38,12 +40,24 @@ interface PendingCall {
   timer: ReturnType<typeof setTimeout>;
 }
 
-type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
+export type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
   onopen: ((ev: Event) => unknown) | null;
   onclose: ((ev: CloseEvent) => unknown) | null;
   onerror: ((ev: Event) => unknown) | null;
   onmessage: ((ev: MessageEvent) => unknown) | null;
 };
+
+/**
+ * Default transport per browser:
+ * - Chrome/Chromium: native WebSocket (ws://127.0.0.1 works from extension pages)
+ * - Firefox: HTTP streaming transport (Firefox upgrades ws:// from secure
+ *   moz-extension:// contexts to wss://, which cannot reach the local bridge)
+ */
+export function createBridgeSocket(url: string): SocketLike {
+  return isFirefox()
+    ? createHttpBridgeSocket(url)
+    : (new WebSocket(url) as unknown as SocketLike);
+}
 
 export interface BridgeClientOptions extends BridgeClientCallbacks {
   createSocket?: (url: string) => SocketLike;
@@ -90,7 +104,7 @@ export class BridgeClient {
 
   constructor(options: BridgeClientOptions = {}) {
     this.callbacks = options;
-    this.createSocket = options.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
+    this.createSocket = options.createSocket ?? createBridgeSocket;
     this.log = options.log ?? (() => undefined);
   }
 

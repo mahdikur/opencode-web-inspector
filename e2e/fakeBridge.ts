@@ -1,4 +1,5 @@
-import { createServer, type Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 
@@ -134,6 +135,7 @@ export class FakeBridge {
   private httpServer: Server | null = null;
   private wss: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
+  private httpClients = new Map<string, { res: import('node:http').ServerResponse; authed: boolean }>();
   private waiters: Waiter[] = [];
   private listenPort = 0;
 
@@ -143,13 +145,7 @@ export class FakeBridge {
 
   async start(port = 0): Promise<void> {
     this.httpServer = createServer((req, res) => {
-      if (req.url === '/health') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, service: 'fake-bridge' }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
+      void this.handleHttp(req, res);
     });
     this.wss = new WebSocketServer({ noServer: true });
     this.httpServer.on('upgrade', (req, socket, head) => {
@@ -179,12 +175,22 @@ export class FakeBridge {
     }
     for (const client of this.clients) client.terminate();
     this.clients.clear();
+    for (const client of this.httpClients.values()) {
+      if (!client.res.writableEnded) client.res.end();
+    }
+    this.httpClients.clear();
     const wss = this.wss;
     const httpServer = this.httpServer;
     this.wss = null;
     this.httpServer = null;
     if (wss) await new Promise<void>((resolve) => wss.close(() => resolve()));
-    if (httpServer) await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    if (httpServer) {
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeIdleConnections?.();
+        httpServer.closeAllConnections?.();
+      });
+    }
   }
 
   /** Stop listening and start again on the same port, keeping all state. */
@@ -198,9 +204,17 @@ export class FakeBridge {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
   }
 
+  private sendHttp(client: { res: import('node:http').ServerResponse }, frame: unknown): void {
+    if (client.res.writableEnded || client.res.destroyed) return;
+    client.res.write(`${JSON.stringify(frame)}\n`);
+  }
+
   broadcast(frame: unknown): void {
     const payload = JSON.stringify(frame);
     for (const ws of this.clients) if (ws.readyState === ws.OPEN) ws.send(payload);
+    for (const client of this.httpClients.values()) {
+      if (client.authed) this.sendHttp(client, frame);
+    }
   }
 
   emitOpencode(type: string, data: Record<string, unknown>, created = Date.now()): void {
@@ -216,6 +230,83 @@ export class FakeBridge {
 
   private statusPayload() {
     return { state: 'connected', version: '2.6.7', updatedAt: Date.now() };
+  }
+
+  /** Firefox-friendly HTTP transport mirroring bridge `/http/stream` + `/http/send`. */
+  private async handleHttp(req: IncomingMessage, res: import('node:http').ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const origin = req.headers.origin;
+    if (origin && origin.startsWith('moz-extension://')) {
+      res.setHeader('access-control-allow-origin', origin);
+      res.setHeader('access-control-expose-headers', 'x-inspector-client-id');
+    }
+    if (req.method === 'GET' && url.pathname === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'fake-bridge' }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/http/stream') {
+      const clientId = randomUUID();
+      res.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-inspector-client-id': clientId,
+      });
+      // Firefox only resolves fetch() after the first body chunk arrives.
+      res.write('\n');
+      const client = { res, authed: false };
+      this.httpClients.set(clientId, client);
+      res.on('close', () => this.httpClients.delete(clientId));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/http/send') {
+      const clientId = url.searchParams.get('clientId') ?? '';
+      const client = this.httpClients.get(clientId);
+      if (!client) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString('utf8');
+      let msg: any;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      const send = (frame: unknown) => this.sendHttp(client, frame);
+      if (!client.authed) {
+        if (msg.kind === 'auth' && msg.token === this.token) {
+          client.authed = true;
+          send({ kind: 'ready', bridgeVersion: '0.1.0-e2e', protocolVersion: 1, serverTime: Date.now() });
+          send({ kind: 'event', event: { type: 'bridge.ready', data: { version: '0.1.0-e2e' } } });
+          send({ kind: 'event', event: { type: 'opencode.status', data: this.statusPayload() } });
+          send({ kind: 'event', event: { type: 'opencode.event', data: { type: 'server.connected', data: {} } } });
+          res.writeHead(204);
+          res.end();
+        } else {
+          send({ kind: 'auth_error', reason: 'invalid_token' });
+          res.writeHead(204);
+          res.end();
+          setTimeout(() => {
+            if (!client.res.writableEnded) client.res.end();
+          }, 20);
+        }
+        return;
+      }
+      if (msg.kind === 'req') {
+        void this.handleRpc(send, msg.id, msg.method, msg.params);
+      }
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
   }
 
   private onConnection(ws: WebSocket): void {
@@ -242,7 +333,7 @@ export class FakeBridge {
         return;
       }
       if (msg.kind === 'req') {
-        void this.handleRpc(ws, msg.id, msg.method, msg.params);
+        void this.handleRpc((frame) => this.send(ws, frame), msg.id, msg.method, msg.params);
       }
     });
     ws.on('close', () => this.clients.delete(ws));
@@ -272,7 +363,7 @@ export class FakeBridge {
     return this.calls.filter((c) => c.method === method && predicate(c.params)).length;
   }
 
-  private async handleRpc(ws: WebSocket, id: string, method: string, params: any): Promise<void> {
+  private async handleRpc(send: (frame: unknown) => void, id: string, method: string, params: any): Promise<void> {
     const call: RpcCall = { index: this.calls.length, method, params, at: Date.now() };
     this.calls.push(call);
     for (const waiter of [...this.waiters]) {
@@ -284,9 +375,9 @@ export class FakeBridge {
     }
     try {
       const result = await this.dispatch(method, params);
-      this.send(ws, { kind: 'res', id, ok: true, result });
+      send({ kind: 'res', id, ok: true, result });
     } catch (err: any) {
-      this.send(ws, {
+      send({
         kind: 'res',
         id,
         ok: false,
