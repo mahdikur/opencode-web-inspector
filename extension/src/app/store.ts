@@ -1340,13 +1340,16 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       set({ projectLoading: true, projectError: undefined });
       try {
         const res = await bridge.rpc('project.locate', { url: url ?? undefined }, { timeoutMs: 20_000 });
-        lastLocateKey = key;
         if (!res.project) {
+          // Keep failures retryable: the folder/config may appear later, or the
+          // bridge may be restarted with an updated detector.
+          lastLocateKey = '';
           const message = res.message ?? 'Project belum terdeteksi dari halaman ini.';
           set({ projectLoading: false, projectError: message });
           if (!silent) pushToast('warning', message);
           return;
         }
+        lastLocateKey = key;
         applyDetectedProject(res.project);
         // A (possibly new) location may expose a different model catalogue.
         void get().refreshModels(false, true);

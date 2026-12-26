@@ -145,6 +145,67 @@ describe('locateProject', () => {
     expect(result.project?.directory).toBe(join(root, 'my-shop'));
   });
 
+  it('matches a single-label local hostname such as laminagroup_app', async () => {
+    const root = webRoot({
+      'laminagroup_app': {
+        'composer.json': JSON.stringify({ name: 'acme/laminagroup-app', require: { 'laravel/framework': '^11.0' } }),
+        'artisan': '#!/usr/bin/env php',
+      },
+    });
+    const result = await locateProject({ url: 'https://laminagroup_app/' });
+    expect(result.source).toBe('hostname');
+    expect(result.project?.directory).toBe(join(root, 'laminagroup_app'));
+    expect(result.project?.framework).toBe('laravel');
+  });
+
+  it('matches .test hostnames with underscores against case/separator variants', async () => {
+    const root = webRoot({
+      'Laminagroup-App': {
+        'package.json': JSON.stringify({ name: 'laminagroup-app', dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
+      },
+    });
+    const result = await locateProject({ url: 'http://laminagroup_app.test/dashboard' });
+    expect(result.source).toBe('hostname');
+    expect(result.project?.directory).toBe(join(root, 'Laminagroup-App'));
+  });
+
+  it('matches a local hostname against package/composer name when the folder differs', async () => {
+    const root = webRoot({
+      frontend: {
+        'package.json': JSON.stringify({
+          name: 'laminagroup-app',
+          scripts: { dev: 'vite --port 5199' },
+          dependencies: { react: '^19.0.0' },
+          devDependencies: { vite: '^7.0.0' },
+        }),
+      },
+    });
+    const result = await locateProject({ url: 'http://laminagroup_app.test/' });
+    expect(result.source).toBe('hostname');
+    expect(result.project?.directory).toBe(join(root, 'frontend'));
+    expect(result.project?.framework).toBe('vite-react');
+  });
+
+  it('finds projects nested one level under a web root and matches path case-insensitively', async () => {
+    const nested = webRoot({
+      'clients/laminagroup_app': {
+        'composer.json': JSON.stringify({ name: 'acme/laminagroup-app', require: { 'laravel/framework': '^11.0' } }),
+        'artisan': '#!/usr/bin/env php',
+      },
+    });
+    const byHost = await locateProject({ url: 'http://laminagroup_app.test/' });
+    expect(byHost.project?.directory).toBe(join(nested, 'clients', 'laminagroup_app'));
+
+    const pathRoot = webRoot({
+      'Toko-App': {
+        'package.json': JSON.stringify({ name: 'toko-app', devDependencies: { vite: '^7.0.0' } }),
+      },
+    });
+    const byPath = await locateProject({ url: 'http://localhost/toko-app/orders' });
+    expect(byPath.source).toBe('url-path');
+    expect(byPath.project?.directory).toBe(join(pathRoot, 'Toko-App'));
+  });
+
   it('matches a dev server port to the only project using it', async () => {
     const root = webRoot({
       'port-app': {

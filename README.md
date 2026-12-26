@@ -5,7 +5,7 @@ Side panel Chrome & Firefox untuk [OpenCode V2](https://opencode.ai): pilih elem
 ![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-211f1d?logo=googlechrome&logoColor=white)
 ![Firefox 140+](https://img.shields.io/badge/Firefox-140%2B-211f1d?logo=firefox&logoColor=white)
 ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-211f1d?logo=nodedotjs&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-97%20passing-e58a58)
+![Tests](https://img.shields.io/badge/tests-101%20passing-e58a58)
 ![Bridge lokal](https://img.shields.io/badge/bridge-127.0.0.1-e58a58)
 
 <table>
@@ -32,7 +32,7 @@ Side panel Chrome & Firefox untuk [OpenCode V2](https://opencode.ai): pilih elem
 - **Pilih banyak elemen sekaligus.** Aktifkan toggle **Banyak** atau Shift+klik di halaman untuk mengumpulkan beberapa elemen (tanpa batas jumlah), lalu kirim satu instruksi untuk semuanya.
 - **Mode Plan & Build.** Beralih antara agent OpenCode `plan` (analisis/rencana, tanpa edit) dan `build` (menerapkan perubahan) di sesi OpenCode yang sama, sehingga konteks tidak perlu diulang.
 - **Lampiran gambar.** Paste gambar dari clipboard, drag & drop file gambar ke panel, atau klik **Gambar** di composer. Gambar dikirim bersama prompt sebagai lampiran.
-- **Project terdeteksi otomatis.** Tidak ada isian path folder manual. Bridge mencocokkan URL halaman, hostname `.test`, atau port dev server dengan folder di web root, lalu mengingat hasilnya.
+- **Project terdeteksi otomatis.** Tidak ada isian path folder manual. Bridge mencocokkan URL halaman, hostname `.test`/single-label (`laminagroup_app`, `laminagroup_app.test`, `https://...`), nama folder/project (case & `_`/`-` tidak sensitif), atau port dev server dengan folder di web root, lalu mengingat hasilnya. Kegagalan tidak di-cache sehingga langsung terdeteksi lagi setelah bridge di-restart atau folder project dibuat.
 - **Percakapan yang tenang.** Hanya jawaban asisten dan baris aktivitas tool ringkas yang tampil. Proses berpikir tidak dirender; detail input/output tool dibuka saat diklik.
 - **Pertanyaan OpenCode bisa dijawab.** Saat tool `question` meminta konfirmasi (mis. pilih halaman target), side panel/sidebar menampilkan kartu pilihan jawaban lengkap dengan opsi, deskripsi, dan jawaban bebas. Tidak perlu membuka OpenCode desktop untuk menjawab.
 - **Konteks sesi.** Indikator seperti `12K / 200K` di samping sesi aktif menunjukkan perkiraan token terpakai terhadap context window model, lengkap dengan cincin persentase.
@@ -174,10 +174,10 @@ Lalu di Firefox (140+):
 
 Deteksi berjalan saat bridge tersambung, saat berpindah atau me-refresh tab, saat memilih elemen, dan saat mengirim instruksi. Urutannya:
 
-1. **Path URL → folder.** `http://localhost/iaminagroup_app/sbm_bigdata` mencari folder `iaminagroup_app` (lalu subfoldernya) di web root umum: `C:\laragon\www`, `C:\xampp\htdocs`, `C:\wamp64\www`, `/var/www/html`, `~/Sites`, dan folder induk dari lokasi bridge dijalankan.
-2. **Hostname → folder.** `http://my-project.test` mencari folder `my-project`, `my_project`, atau `myproject`.
+1. **Path URL → folder.** `http://localhost/iaminagroup_app/sbm_bigdata` mencari folder `iaminagroup_app` (lalu subfoldernya) di web root umum: `C:\laragon\www`, `C:\xampp\htdocs`, `C:\wamp64\www`, `/var/www/html`, `~/Sites`, `~/Projects`, `~/Development`, `~/code`, `~/www`, `~/laragon/www`, dan folder induk dari lokasi bridge dijalankan. Nama folder dicocokkan toleran terhadap huruf besar/kecil serta pemisah `_`/`-`.
+2. **Hostname → folder.** `http://my-project.test`, `http://my-project`, `https://my_project/` (hostname single-label) mencari folder dengan nama yang sama, varian `_`/`-`/tanpa pemisah, nama `package.json`/`composer.json`, atau subfolder satu level di bawah web root. Hostname `.localhost`, `.test`, `.local`, `.internal`, `.lan`, `.home.arpa`, `.localdomain`, IP lokal, dan hostname kustom di file `hosts` yang mengarah ke loopback/jaringan lokal juga dikenali.
 3. **Port → project.** Untuk dev server tanpa path seperti `http://localhost:5173`, bridge mencocokkan proses yang mendengarkan di port itu (`netstat` + command line di Windows, `lsof`/`ss` di Unix), lalu memindai project di web root yang memakai port tersebut (script `dev`/`start`, `vite.config.*`, `.env`, atau port default framework).
-4. **Cache.** Hasil yang pernah ditemukan disimpan di `~/.opencode-inspector/projects.json`.
+4. **Cache.** Hasil yang pernah ditemukan disimpan di `~/.opencode-inspector/projects.json`; kegagalan tidak disimpan agar deteksi otomatis mencoba lagi.
 
 Project yang belum ketemu bisa diarahkan dengan `INSPECTOR_WEB_ROOTS`. Saat pindah ke halaman project lain, sesi aktif ikut menyesuaikan; sesi lama tetap tersimpan di daftar sesi.
 
@@ -295,7 +295,7 @@ Lalu ubah Bridge WebSocket URL di Pengaturan menjadi `ws://127.0.0.1:47832/ws` (
 
 ## Testing
 
-- **Unit** (`npm test`): 24 test bridge (deteksi project manual, `project.locate` via URL path / hostname / port / cache, resolusi CLI OpenCode di balik shim `.cmd` Windows, auth/RPC/broadcast WebSocket, HTTP streaming transport Firefox + allowlist origin) + 73 test extension (reducer event OpenCode, konversi & merge timeline, context builder termasuk multi-elemen & lampiran gambar, session repository + migrasi `selectedElement`, progress mapper, normalisasi & validasi form pertanyaan, persistensi `tabId`/`shadowPath` seleksi, akses API lintas-browser `browser`/`chrome`, transport HTTP streaming bridge, pola origin izin situs, manifest Chrome/Firefox).
+- **Unit** (`npm test`): 28 test bridge (deteksi project manual, `project.locate` via URL path / hostname single-label & `.test` / variasi nama folder & metadata / nested / port / cache, resolusi CLI OpenCode di balik shim `.cmd` Windows, auth/RPC/broadcast WebSocket, HTTP streaming transport Firefox + allowlist origin) + 73 test extension (reducer event OpenCode, konversi & merge timeline, context builder termasuk multi-elemen & lampiran gambar, session repository + migrasi `selectedElement`, progress mapper, normalisasi & validasi form pertanyaan, persistensi `tabId`/`shadowPath` seleksi, akses API lintas-browser `browser`/`chrome`, transport HTTP streaming bridge, pola origin izin situs, manifest Chrome/Firefox).
 - **E2E** (`npm run test:e2e`): 12 test Playwright dengan Chromium persistent context, `extension/dist`, dan fake bridge in-process:
   1. alur side panel lengkap: onboarding → Pengaturan → streaming teks/tool/reasoning → Stop → ganti model + varian → seleksi elemen → delta konteks elemen → lampiran screenshot → blokir model non-vision → sesi baru/rename/duplikat/fork/hapus/switch + resync → indikator konteks sesi (`12K / 200K` → `128K` → `64K`);
   2. persistensi sesi, timeline, dan model setelah browser ditutup–dibuka lagi;
@@ -420,7 +420,7 @@ Katalog model pada lokasi baru bisa sesaat kosong saat pemanasan; bridge melakuk
 | `Port 47831 sudah dipakai` | Bridge lain masih berjalan (mungkin di terminal lain). Pakai yang sudah berjalan, atau set `INSPECTOR_BRIDGE_PORT` ke port lain lalu sesuaikan URL di Pengaturan. |
 | Pill Bridge merah, *"Token ditolak Local Bridge"* | Token di Pengaturan tidak sama dengan `token` di `~/.opencode-inspector/bridge.json`. Salin ulang dari terminal bridge. |
 | Pill Bridge hijau, OpenCode merah padahal OpenCode desktop tidak dibuka | Bridge menyalakan layanan OpenCode headless sendiri. Cek pesan di tooltip/terminal bridge. Pastikan OpenCode CLI terpasang (`opencode --version` jalan di terminal; di Windows npm hanya membuat `opencode.cmd` dan bridge sudah mencari `opencode.exe` di baliknya), atau set `INSPECTOR_OPENCODE_BIN` ke lokasi `opencode.exe` / `opencode-cli.exe`. Port layanan yang bentrok dengan proses `opencode-cli` lain juga disebut di pesan error. |
-| `Project belum terdeteksi` padahal halaman lokal terbuka | Folder project belum berada di web root yang dipindai (mis. `C:\laragon\www`, `htdocs`, `/var/www`). Jalankan bridge dari dalam web root, buka URL yang memuat nama folder project (`http://localhost/nama-folder/...`), atau set `INSPECTOR_WEB_ROOTS` ke folder induk project. |
+| `Project belum terdeteksi` padahal halaman lokal terbuka | Pastikan folder project berada di web root yang dipindai (mis. `C:\laragon\www`, `htdocs`, `/var/www`, `~/Projects`, `~/Development`) atau set `INSPECTOR_WEB_ROOTS` ke folder induk project. Hostname single-label (`http://laminagroup_app/`), `.test` (`http://laminagroup_app.test`), variasi `_`/`-`/huruf besar-kecil, nama package/composer, dan hostname kustom di file `hosts` sudah dicocokkan otomatis. Restart bridge (`npm run bridge:start`) setelah update detector. |
 | Project terdeteksi `Unknown` / tanpa dev URL | Folder tidak memiliki dependency framework yang dikenali (mis. hanya `package.json` kosong atau repo non-web). Project tetap bisa dipakai; OpenCode tetap bekerja penuh di folder tersebut. |
 | Tombol Pilih elemen memunculkan pesan izin | Chrome/Firefox meminta izin akses ke origin halaman (selain localhost) saat pertama kali; setujui dialog/prompt izin. Di Firefox, izin situs bisa dicek di `about:addons` → **OpenCode Inspector** → **Izin**. Halaman `chrome://`, `about:`, `moz-extension://`, Web Store, atau PDF internal tidak bisa diinspeksi. |
 | Firefox: sidebar tidak terbuka saat ikon diklik | Pastikan Firefox 140+ dan ekstensi dimuat dari `extension/dist-firefox/manifest.json`. Jika ikon belum di-pin, buka lewat menu ekstensi (puzzle) → **OpenCode Inspector**, atau **View → Sidebar → OpenCode Inspector**. |

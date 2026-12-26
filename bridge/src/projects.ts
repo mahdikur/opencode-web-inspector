@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { homedir } from 'node:os';
@@ -293,7 +294,15 @@ interface ScanCandidate {
   mtime: number;
 }
 
-const KNOWN_HOST_SUFFIXES = ['.localhost', '.test', '.local', '.internal', '.lan', '.home.arpa'];
+const KNOWN_HOST_SUFFIXES = [
+  '.localhost',
+  '.test',
+  '.local',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+  '.localdomain',
+];
 
 function samePath(a: string, b: string): boolean {
   const left = normalize(resolve(a));
@@ -309,8 +318,42 @@ function isLocalHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host === '[::1]') return true;
   if (KNOWN_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true;
-  if (/^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  // Single-label hostnames are local dev vhosts in common local stacks (e.g. Laragon's `laminagroup_app`).
+  if (!host.includes('.') && !host.includes(':')) return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
   return false;
+}
+
+function isPrivateAddress(address: string): boolean {
+  const addr = address.toLowerCase();
+  if (addr === '::1' || addr === '0:0:0:0:0:0:0:1') return true;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(addr)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr)) return true;
+  if (/^::ffff:(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(addr)) return true;
+  if (/^f[c-d][0-9a-f]{2}:/.test(addr) || /^fe[89ab][0-9a-f]:/.test(addr)) return true;
+  return false;
+}
+
+/**
+ * Extra safety net for custom local domains (e.g. `my-project.dev` in the
+ * system hosts file): treat hostnames resolving only to loopback/private
+ * addresses as local. Bounded so public URLs never hang project detection.
+ */
+async function resolvesToLocalHost(hostname: string): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      lookup(hostname, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('dns timeout')), 700);
+      }),
+    ]);
+    return result.length > 0 && result.every((entry) => isPrivateAddress(entry.address));
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function hostKeyFor(hostname: string): string | null {
@@ -427,14 +470,25 @@ function webRoots(): string[] {
         add(`${drive}\\${rel}`);
       }
     }
-    add(join(home, 'Sites'));
-    add(join(home, 'htdocs'));
   } else {
     for (const dir of ['/var/www/html', '/var/www', '/usr/local/var/www', '/opt/homebrew/var/www', '/srv/www']) add(dir);
-    add(join(home, 'Sites'));
-    add(join(home, 'htdocs'));
-    add(join(home, 'projects'));
-    add(join(home, 'www'));
+  }
+  // Common project/dev roots across all platforms (Laragon portable, ~/Projects, etc.).
+  for (const rel of [
+    'Sites',
+    'htdocs',
+    'www',
+    'projects',
+    'Projects',
+    'Development',
+    'development',
+    'code',
+    'Code',
+    'workspace',
+    'Workspace',
+    join('laragon', 'www'),
+  ]) {
+    add(join(home, rel));
   }
 
   // Walking up from the bridge working directory covers launchers that start inside a web root.
@@ -484,13 +538,80 @@ function findProjectRoot(startDirectory: string): string | null {
   return null;
 }
 
+function normalizeLooseName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function hostMatchTokens(hostname: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const name of folderNamesForHost(hostname)) {
+    const clean = normalizeLooseName(name);
+    if (clean) tokens.add(clean);
+  }
+  const hostKey = hostKeyFor(hostname);
+  if (hostKey) {
+    for (const label of hostKey.split('.')) {
+      const clean = normalizeLooseName(label);
+      if (clean) tokens.add(clean);
+    }
+  }
+  return tokens;
+}
+
+function projectMetadataTokens(directory: string): string[] {
+  const tokens: string[] = [];
+  const pkg = safeReadJson<PackageJson>(join(directory, 'package.json'));
+  if (pkg?.name) {
+    const name = pkg.name.replace(/^@[^/]+\//, '');
+    tokens.push(name, name.split('/').pop() ?? name);
+  }
+  const composer = safeReadJson<ComposerJson>(join(directory, 'composer.json'));
+  if (composer?.name) {
+    tokens.push(composer.name, composer.name.split('/').pop() ?? composer.name);
+  }
+  return tokens.map(normalizeLooseName).filter(Boolean);
+}
+
+function directoryMatchesTokens(directory: string, tokens: Set<string>): boolean {
+  if (!tokens.size) return false;
+  const base = normalizeLooseName(basename(directory));
+  if (base && tokens.has(base)) return true;
+  for (const token of projectMetadataTokens(directory)) {
+    if (tokens.has(token)) return true;
+  }
+  return false;
+}
+
+function findChildDirectory(parent: string, segment: string): string | null {
+  const exact = join(parent, segment);
+  try {
+    if (existsSync(exact) && statSync(exact).isDirectory()) return exact;
+  } catch {
+    /* ignore */
+  }
+  const wanted = normalizeLooseName(segment);
+  if (!wanted) return null;
+  try {
+    const entries = readdirSync(parent, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (normalizeLooseName(String(entry.name)) === wanted) return join(parent, String(entry.name));
+    }
+  } catch {
+    /* unreadable directory */
+  }
+  return null;
+}
+
 function directoryByPathSegments(roots: string[], segments: string[]): string | null {
   if (!segments.length) return null;
   let best: { dir: string; score: number; depth: number } | null = null;
   for (const root of roots) {
     let current = root;
     for (let depth = 0; depth < segments.length; depth += 1) {
-      current = join(current, segments[depth]!);
+      const next = findChildDirectory(current, segments[depth]!);
+      if (!next) break;
+      current = next;
       const score = projectScore(current);
       if (score <= 0) continue;
       if (!best || score > best.score || (score === best.score && depth + 1 > best.depth)) {
@@ -501,18 +622,70 @@ function directoryByPathSegments(roots: string[], segments: string[]): string | 
   return best?.dir ?? null;
 }
 
+interface HostScanCandidate {
+  dir: string;
+  score: number;
+  depth: number;
+}
+
+function scanProjectDirectories(roots: string[], maxDepth = 2, limit = 320): HostScanCandidate[] {
+  const found: HostScanCandidate[] = [];
+  let inspected = 0;
+  const visit = (directory: string, depth: number): void => {
+    if (inspected >= limit) return;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (inspected >= limit) break;
+      if (!entry.isDirectory()) continue;
+      const name = String(entry.name);
+      if (name.startsWith('.') || name === 'node_modules' || name === 'vendor' || name === 'dist' || name === 'build') continue;
+      const dir = join(directory, name);
+      inspected += 1;
+      const score = projectScore(dir);
+      if (score > 0) found.push({ dir, score, depth });
+      if (depth < maxDepth && score <= 0) visit(dir, depth + 1);
+    }
+  };
+  for (const root of roots) visit(root, 1);
+  return found;
+}
+
 function directoryByHostname(roots: string[], hostname: string): string | null {
   const names = folderNamesForHost(hostname);
   if (!names.length) return null;
-  let best: { dir: string; score: number } | null = null;
+  const tokens = hostMatchTokens(hostname);
+
+  // Fast path: exact folder-name variants directly under each web root.
+  const direct: Array<{ dir: string; score: number }> = [];
   for (const root of roots) {
+    // Only treat the web root itself as the project when its name matches the host.
+    if (tokens.size && directoryMatchesTokens(root, tokens)) {
+      const score = projectScore(root);
+      if (score > 0) direct.push({ dir: root, score });
+    }
     for (const name of names) {
       const dir = join(root, name);
       const score = projectScore(dir);
-      if (score > 0 && (!best || score > best.score)) best = { dir, score };
+      if (score > 0) direct.push({ dir, score });
     }
   }
-  return best?.dir ?? null;
+  if (direct.length) return direct.sort((a, b) => b.score - a.score)[0]!.dir;
+
+  // Fallback: case/separator-insensitive folder match + project metadata name
+  // (e.g. `laminagroup_app.test` -> `Laminagroup-App` or package name `laminagroup-app`).
+  if (!tokens.size) return null;
+  const scanned: Array<{ dir: string; score: number }> = [];
+  for (const candidate of scanProjectDirectories(roots)) {
+    if (!directoryMatchesTokens(candidate.dir, tokens)) continue;
+    scanned.push({ dir: candidate.dir, score: candidate.score + Math.max(0, 3 - candidate.depth) });
+  }
+  if (!scanned.length) return null;
+  return scanned.sort((a, b) => b.score - a.score)[0]!.dir;
 }
 
 function inferProjectPort(directory: string): number | null {
@@ -715,7 +888,7 @@ export async function locateProject(input: { url?: string; port?: number } = {})
   if (!target) {
     return { project: null, source: null, message: 'URL halaman tidak bisa dibaca untuk mendeteksi project.' };
   }
-  if (!isLocalHost(target.hostname)) {
+  if (!isLocalHost(target.hostname) && !(await resolvesToLocalHost(target.hostname))) {
     return {
       project: null,
       source: null,
