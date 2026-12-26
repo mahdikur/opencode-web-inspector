@@ -5,10 +5,15 @@
  *
  * The background worker re-injects it after a page reload while the run is still
  * active. While installed it keeps a single overlay host in a shadow root and
- * follows the target element until `update(null)` removes it.
+ * follows all selected target elements until `update(null)` removes it.
  */
-export interface ProcessOverlayPayload {
+export interface ProcessOverlayTarget {
   selector: string;
+  shadowPath?: string[];
+}
+
+export interface ProcessOverlayPayload {
+  targets: ProcessOverlayTarget[];
   label: string;
 }
 
@@ -22,11 +27,28 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
   }
 
   const HOST_ID = '__opencode_inspector_process_overlay__';
-  if (!initial || !initial.selector) return;
+  if (!initial || !Array.isArray(initial.targets) || initial.targets.length === 0) return;
+  for (const stale of Array.from(document.querySelectorAll(`#${HOST_ID}`))) stale.remove();
 
   const host = document.createElement('div');
   host.id = HOST_ID;
-  host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+  const canPopover = typeof (host as HTMLElement & { showPopover?: () => void }).showPopover === 'function';
+  if (canPopover) host.setAttribute('popover', 'manual');
+  host.style.cssText = [
+    'position:fixed',
+    'inset:0',
+    'width:100vw',
+    'height:100vh',
+    'max-width:none',
+    'max-height:none',
+    'margin:0',
+    'padding:0',
+    'border:0',
+    'background:transparent',
+    'overflow:visible',
+    'pointer-events:none',
+    'z-index:2147483646',
+  ].join(';');
   const shadow = host.attachShadow({ mode: 'open' });
 
   const style = document.createElement('style');
@@ -53,8 +75,6 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
     '@media (prefers-reduced-motion: reduce){.box::before,.box::after,.spinner{animation:none}}',
   ].join('');
 
-  const box = document.createElement('div');
-  box.className = 'box';
   const tag = document.createElement('div');
   tag.className = 'tag';
   tag.setAttribute('role', 'status');
@@ -66,16 +86,81 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
   const labelEl = document.createElement('span');
   labelEl.className = 'label';
   tag.append(spinner, brand, labelEl);
-  shadow.append(style, box, tag);
+  shadow.append(style, tag);
   document.documentElement.appendChild(host);
+  if (canPopover) {
+    try {
+      (host as HTMLElement & { showPopover: () => void }).showPopover();
+    } catch {
+      host.removeAttribute('popover');
+    }
+  }
+
+  interface TargetState {
+    selector: string;
+    shadowPath?: string[];
+    target: Element | null;
+    lastLookup: number;
+    box: HTMLDivElement;
+  }
 
   let payload: ProcessOverlayPayload | null = null;
   let active = true;
-  let target: Element | null = null;
-  let lastLookup = -1000;
+  let states: TargetState[] = [];
   let raf = 0;
   let tagWidth = 0;
   let tagHeight = 22;
+
+  function isElementVisible(el: Element): boolean {
+    if (!el.isConnected) return false;
+    const checkable = el as Element & {
+      checkVisibility?: (options?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean;
+    };
+    if (typeof checkable.checkVisibility === 'function') {
+      try {
+        if (!checkable.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      } catch {
+        /* older implementation without option support */
+      }
+    }
+    let node: Element | null = el;
+    const seen = new Set<Element>();
+    while (node && !seen.has(node)) {
+      if (node instanceof HTMLDialogElement && !node.open) return false;
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (style.opacity !== '' && Number(style.opacity) === 0) return false;
+      if (style.contentVisibility === 'hidden') return false;
+      if (node.hasAttribute('inert')) return false;
+      seen.add(node);
+      const root = node.getRootNode();
+      node = node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return true;
+  }
+
+  function findTarget(selector: string, shadowPath?: string[]): Element | null {
+    try {
+      if (shadowPath && shadowPath.length > 1) {
+        let root: Document | ShadowRoot = document;
+        let found: Element | null = null;
+        for (let i = 0; i < shadowPath.length; i++) {
+          found = root.querySelector(shadowPath[i]!);
+          if (!found) return null;
+          if (i < shadowPath.length - 1) {
+            const inner: ShadowRoot | null = found.shadowRoot;
+            if (!inner) return null;
+            root = inner;
+          }
+        }
+        return found;
+      }
+      return document.querySelector(selector);
+    } catch {
+      /* invalid selector: keep waiting */
+      return null;
+    }
+  }
 
   function measureTag(): void {
     const previousDisplay = tag.style.display;
@@ -89,55 +174,84 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
   }
 
   function hide(): void {
-    if (box.style.display !== 'none') box.style.display = 'none';
+    for (const state of states) {
+      if (state.box.style.display !== 'none') state.box.style.display = 'none';
+    }
     if (tag.style.display !== 'none') tag.style.display = 'none';
   }
 
-  function resolveTarget(now: number): Element | null {
-    if (!payload) return null;
-    if (target && target.isConnected) return target;
-    target = null;
-    if (now - lastLookup < 200) return null;
-    lastLookup = now;
-    try {
-      const found = document.querySelector(payload.selector);
-      if (found && found !== host) target = found;
-    } catch {
-      /* invalid selector: keep waiting */
-    }
-    return target;
+  function syncTargets(targets: ProcessOverlayTarget[]): void {
+    for (const state of states) state.box.remove();
+    states = targets.map((target) => {
+      const box = document.createElement('div');
+      box.className = 'box';
+      shadow.insertBefore(box, tag);
+      return {
+        selector: target.selector,
+        ...(target.shadowPath ? { shadowPath: [...target.shadowPath] } : {}),
+        target: null,
+        lastLookup: -1000,
+        box,
+      };
+    });
+  }
+
+  function resolveTarget(state: TargetState, now: number): Element | null {
+    if (state.target && state.target.isConnected) return state.target;
+    state.target = null;
+    if (now - state.lastLookup < 200) return null;
+    state.lastLookup = now;
+    const found = findTarget(state.selector, state.shadowPath);
+    if (found && found !== host) state.target = found;
+    return state.target;
   }
 
   function paint(now: number): void {
     if (!active) return;
     raf = window.requestAnimationFrame(paint);
-    const el = resolveTarget(now);
-    if (!el) {
-      hide();
-      return;
-    }
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) {
+    if (!payload) {
       hide();
       return;
     }
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    if (rect.bottom < -8 || rect.right < -8 || rect.top > vh + 8 || rect.left > vw + 8) {
-      hide();
+    let anchor: DOMRect | null = null;
+    for (const state of states) {
+      const el = resolveTarget(state, now);
+      if (!el || !isElementVisible(el)) {
+        state.box.style.display = 'none';
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) {
+        state.box.style.display = 'none';
+        continue;
+      }
+      if (rect.bottom < -8 || rect.right < -8 || rect.top > vh + 8 || rect.left > vw + 8) {
+        state.box.style.display = 'none';
+        continue;
+      }
+      const pad = 2;
+      const x = rect.left - pad;
+      const y = rect.top - pad;
+      const bw = rect.width + pad * 2;
+      const bh = rect.height + pad * 2;
+      // Write geometry before making the box visible so a visible box always has a valid rect.
+      state.box.style.transform = `translate3d(${x}px,${y}px,0)`;
+      state.box.style.width = `${bw}px`;
+      state.box.style.height = `${bh}px`;
+      state.box.style.display = 'block';
+      if (!anchor) anchor = rect;
+    }
+    if (!anchor) {
+      if (tag.style.display !== 'none') tag.style.display = 'none';
       return;
     }
     const pad = 2;
-    const x = rect.left - pad;
-    const y = rect.top - pad;
-    const bw = rect.width + pad * 2;
-    const bh = rect.height + pad * 2;
-    // Write geometry before making the box visible so a visible overlay always has a valid rect.
-    box.style.transform = `translate3d(${x}px,${y}px,0)`;
-    box.style.width = `${bw}px`;
-    box.style.height = `${bh}px`;
-    box.style.display = 'block';
-
+    const x = anchor.left - pad;
+    const y = anchor.top - pad;
+    const bw = anchor.width + pad * 2;
+    const bh = anchor.height + pad * 2;
     let tx = Math.round(x);
     let ty = Math.round(y - tagHeight - 8);
     if (ty < 6) ty = Math.round(y + bh + 8);
@@ -147,23 +261,46 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
     tag.style.display = 'flex';
   }
 
+  function targetsEqual(next: ProcessOverlayTarget[]): boolean {
+    if (next.length !== states.length) return false;
+    return next.every((target, index) => {
+      const state = states[index]!;
+      if (state.selector !== target.selector) return false;
+      const a = state.shadowPath ?? [];
+      const b = target.shadowPath ?? [];
+      return a.length === b.length && a.every((part, i) => part === b[i]);
+    });
+  }
+
   function update(next: ProcessOverlayPayload | null): void {
     if (!active) return;
-    if (!next || !next.selector) {
+    if (!next || !Array.isArray(next.targets) || next.targets.length === 0) {
       cleanup();
       return;
     }
     const cleanLabel = next.label || 'Sedang mengerjakan perubahan';
-    const selectorChanged = !payload || payload.selector !== next.selector;
+    const cleanTargets = next.targets
+      .filter((target) => target && typeof target.selector === 'string' && target.selector)
+      .map((target) => ({
+        selector: target.selector,
+        ...(Array.isArray(target.shadowPath) && target.shadowPath.length > 1
+          ? { shadowPath: target.shadowPath.filter((part): part is string => typeof part === 'string') }
+          : {}),
+      }));
+    if (!cleanTargets.length) {
+      cleanup();
+      return;
+    }
     const labelChanged = !payload || payload.label !== cleanLabel;
-    payload = { selector: next.selector, label: cleanLabel };
+    const targetsChanged = !payload || !targetsEqual(cleanTargets);
+    payload = { targets: cleanTargets, label: cleanLabel };
     if (labelChanged) {
       labelEl.textContent = cleanLabel;
       measureTag();
     }
-    if (selectorChanged) {
-      target = null;
-      lastLookup = -1000;
+    if (targetsChanged) {
+      hide();
+      syncTargets(cleanTargets);
     }
   }
 
@@ -188,13 +325,18 @@ export function processOverlayMain(initial: ProcessOverlayPayload | null): void 
     if (!active) return;
     active = false;
     payload = null;
-    target = null;
+    states = [];
     if (raf) window.cancelAnimationFrame(raf);
     window.removeEventListener('resize', onResize);
     try {
       runtimeApi()?.onMessage.removeListener(onMessage);
     } catch {
       /* extension context invalidated */
+    }
+    try {
+      if (host.matches(':popover-open')) (host as HTMLElement & { hidePopover: () => void }).hidePopover();
+    } catch {
+      /* not shown as popover */
     }
     host.remove();
     if (w.__opencodeInspectorProcessOverlay) delete w.__opencodeInspectorProcessOverlay;

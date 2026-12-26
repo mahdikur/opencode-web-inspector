@@ -31,11 +31,43 @@ describe('session repository', () => {
     expect(s.id).toMatch(/^ses_/);
     expect(s.title).toBe('Sesi baru');
     expect(s.opencodeSessionId).toBeNull();
-    expect(s.selectedElement).toBeNull();
+    expect(s.selectedElements).toEqual([]);
     expect(s.status).toBe('idle');
     expect(s.diffFiles).toEqual([]);
     expect(s.createdAt).toBe(42);
     expect(s.updatedAt).toBe(42);
+  });
+
+  it('hydrates legacy single selectedElement into selectedElements', async () => {
+    const store = createMemoryStore();
+    await store.set(STORAGE_KEYS.sessions, [
+      {
+        id: 'ses_legacy',
+        title: 'Lama',
+        directory: 'C:/old',
+        projectId: 'p_old',
+        projectName: 'Old',
+        selectedElement: {
+          tag: 'section',
+          id: 'hero',
+          classes: [],
+          selector: '#hero',
+          textPreview: '',
+          attributes: {},
+          rect: { x: 0, y: 0, width: 10, height: 10 },
+          pageUrl: 'http://localhost/',
+          pageTitle: '',
+          screenshot: null,
+          component: null,
+          capturedAt: 1,
+        },
+      },
+    ]);
+    const hydrated = await loadSessions(store);
+    expect(hydrated).toHaveLength(1);
+    expect(hydrated[0]!.selectedElements).toHaveLength(1);
+    expect(hydrated[0]!.selectedElements[0]!.selector).toBe('#hero');
+    expect(hydrated[0]!.agent).toBe('build');
   });
 
   it('round-trips through storage and hydrates partial records', async () => {
@@ -56,7 +88,7 @@ describe('session repository', () => {
     expect(hydrated[0]).toMatchObject({
       id: 'ses_old',
       opencodeSessionId: null,
-      selectedElement: null,
+      selectedElements: [],
       diffFiles: [],
       status: 'idle',
       model: null,
@@ -95,7 +127,7 @@ describe('session repository', () => {
       opencodeSessionId: 'ses_oc_1',
       modifiedFiles: ['src/Hero.jsx'],
       diffFiles: [{ file: 'src/Hero.jsx', additions: 3, deletions: 1, status: 'modified' }],
-      selectedElement: null,
+      selectedElements: [],
       lastSentElementFingerprint: 'fp',
     });
     const copy = duplicateSession(source, { opencodeSessionId: 'ses_oc_fork', now: 9000 });

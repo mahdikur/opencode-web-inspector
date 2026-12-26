@@ -1,4 +1,4 @@
-import { pickerMain } from '../content/picker';
+import { pickerMain, pickerStopMain } from '../content/picker';
 import { ext } from './browserApi';
 import type { PendingSelection, SelectedElement } from './types';
 
@@ -8,6 +8,11 @@ export type StartPickerResult = { ok: true; tabId: number } | { ok: false; reaso
 export interface PickerTabTarget {
   tabId?: number | null;
   url?: string | null;
+}
+
+export interface StartPickerOptions {
+  /** Keep the picker active after a pick so several elements can be added. */
+  multi?: boolean;
 }
 
 function isInspectableUrl(url: string | undefined | null): url is string {
@@ -31,7 +36,10 @@ export function originPatternForUrl(url: string): string | null {
   }
 }
 
-export async function startPicker(target?: PickerTabTarget | null): Promise<StartPickerResult> {
+export async function startPicker(
+  target?: PickerTabTarget | null,
+  options: StartPickerOptions = {},
+): Promise<StartPickerResult> {
   let tabId: number | null = typeof target?.tabId === 'number' ? target.tabId : null;
   let tabUrl: string | null = typeof target?.url === 'string' ? target.url : null;
 
@@ -72,11 +80,30 @@ export async function startPicker(target?: PickerTabTarget | null): Promise<Star
   }
 
   try {
-    await ext.scripting.executeScript({ target: { tabId }, func: pickerMain });
+    await ext.scripting.executeScript({
+      target: { tabId },
+      func: pickerMain,
+      args: [{ multi: options.multi === true }],
+    });
     return { ok: true, tabId };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `Halaman ini tidak dapat diinspeksi: ${detail}` };
+  }
+}
+
+/** Remove the in-page picker UI without adding a selection (e.g. pressing "Selesai" in the panel). */
+export async function stopPicker(target?: PickerTabTarget | null): Promise<void> {
+  try {
+    let tabId = typeof target?.tabId === 'number' ? target.tabId : null;
+    if (tabId === null) {
+      const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+      tabId = tab?.id ?? null;
+    }
+    if (tabId === null) return;
+    await ext.scripting.executeScript({ target: { tabId }, func: pickerStopMain });
+  } catch {
+    /* tab closed or no permission: picker cleans itself on navigation */
   }
 }
 
@@ -152,6 +179,12 @@ export function normalizeSelection(input: unknown): PendingSelection | null {
     id: typeof raw.id === 'string' && raw.id ? raw.id : null,
     classes: Array.isArray(raw.classes) ? raw.classes.filter((c): c is string => typeof c === 'string') : [],
     selector: raw.selector,
+    ...(Array.isArray(raw.shadowPath)
+      ? (() => {
+          const parts = raw.shadowPath.filter((part): part is string => typeof part === 'string' && part.length > 0);
+          return parts.length > 1 ? { shadowPath: parts } : {};
+        })()
+      : {}),
     textPreview: typeof raw.textPreview === 'string' ? raw.textPreview : '',
     attributes:
       raw.attributes && typeof raw.attributes === 'object'

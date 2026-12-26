@@ -50,6 +50,9 @@ export function toBridgeError(err: unknown): BridgeError {
   if (/unsupported\s*model|model.*not\s*found|modelnotfound/.test(haystack)) {
     return new BridgeError('model_unavailable', 'Model tidak tersedia di OpenCode.');
   }
+  if (/agent.*not\s*found|agentnotfound/.test(haystack)) {
+    return new BridgeError('bad_request', 'Agent tidak tersedia di OpenCode.');
+  }
   if (/provider.*not\s*found|providernotfound|auth(?:entication)?\s*(?:required|failed)|no credentials|api key/i.test(haystack)) {
     return new BridgeError('opencode_auth_required', 'Provider memerlukan autentikasi di OpenCode.');
   }

@@ -32,6 +32,12 @@ describe('selection tab persistence', () => {
     expect(element.selector).toBe('#hero');
   });
 
+  it('preserves shadow DOM selector paths when normalizing a selection', () => {
+    const normalized = normalizeSelection({ ...RAW, shadowPath: ['#host', 'button.cta'] });
+    expect(normalized?.shadowPath).toEqual(['#host', 'button.cta']);
+    expect(toSessionElement(normalized!).shadowPath).toEqual(['#host', 'button.cta']);
+  });
+
   it('drops only the transient receivedAt field', () => {
     const normalized = normalizeSelection(RAW)!;
     const element = toSessionElement(normalized);

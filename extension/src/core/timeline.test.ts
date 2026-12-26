@@ -200,7 +200,7 @@ describe('convertMessages', () => {
       type: 'user',
       text: 'Perbaiki card',
       time: { created: 10 },
-      metadata: { inspector: { elementSelector: '.card', screenshotAttached: true, extraContext: true } },
+      metadata: { inspector: { elementSelector: '.card', attachmentCount: 2, screenshotAttached: true, extraContext: true } },
     },
     {
       id: 'a1',
@@ -225,7 +225,7 @@ describe('convertMessages', () => {
     expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'system', 'system']);
     const user = items[0] as UserItem;
     expect(user).toMatchObject({ id: 'oc:u1', opencodeMessageId: 'u1', text: 'Perbaiki card', state: 'delivered' });
-    expect(user.meta).toEqual({ elementSelector: '.card', screenshotAttached: true, extraContext: true });
+    expect(user.meta).toEqual({ elementSelector: '.card', attachmentCount: 2, screenshotAttached: true, extraContext: true });
 
     const assistant = items[1] as AssistantItem;
     expect(assistant).toMatchObject({ opencodeMessageId: 'a1', status: 'completed', completedAt: 50, files: ['src/Card.jsx'], cost: 0.01 });

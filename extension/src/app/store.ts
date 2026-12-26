@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   modelRefEquals,
   normalizeQuestionForm,
+  type AgentInfo,
   type BridgeEvent,
   type FileDiffInfo,
   type FormAnswer,
@@ -18,7 +19,7 @@ import {
 } from '@inspector/protocol';
 import { BridgeClient, BridgeRpcError } from '../core/bridgeClient';
 import { ext } from '../core/browserApi';
-import { buildPrompt, type BuiltPrompt } from '../core/context';
+import { buildPrompt, elementIdentity, type BuiltPrompt } from '../core/context';
 import { deriveTitle, formatPhase } from '../core/format';
 import { buildHandoffSummary } from '../core/handoff';
 import { newId } from '../core/ids';
@@ -27,6 +28,7 @@ import {
   captureSelectionThumbnail,
   normalizeSelection,
   startPicker,
+  stopPicker,
   toSessionElement,
 } from '../core/pickerControl';
 import {
@@ -65,6 +67,7 @@ import {
   DEFAULT_SESSION_TITLE,
   diffFileToSummary,
   type AppSettings,
+  type ComposerAttachment,
   type ModelPreferences,
   type PendingSelection,
   type SelectedElement,
@@ -84,6 +87,7 @@ export interface ToastMessage {
 
 export interface SendPromptOptions {
   attachScreenshot?: boolean;
+  attachments?: ComposerAttachment[];
   extraContext?: string;
 }
 
@@ -111,11 +115,15 @@ export interface InspectorState {
   modelsFetchedAt: number | null;
   modelsLoading: boolean;
   modelsError?: string;
+  agents: AgentInfo[];
+  agentsLoading: boolean;
   modelSelectorOpen: boolean;
   pendingPermissions: PermissionRequest[];
   pendingForms: QuestionForm[];
   picking: boolean;
+  pickMulti: boolean;
   composerDraft: string;
+  composerAttachments: ComposerAttachment[];
   toasts: ToastMessage[];
 }
 
@@ -126,6 +134,8 @@ export interface InspectorActions {
   setTheme: (theme: ThemeSetting) => void;
   detectProject: (options?: { silent?: boolean; url?: string; force?: boolean }) => Promise<void>;
   refreshModels: (refresh?: boolean, silent?: boolean) => Promise<void>;
+  refreshAgents: (directory?: string, force?: boolean) => Promise<void>;
+  switchAgent: (agent: string) => Promise<void>;
   setModelSelectorOpen: (open: boolean) => void;
   newSession: () => Promise<void>;
   selectSession: (id: string) => Promise<void>;
@@ -133,7 +143,10 @@ export interface InspectorActions {
   deleteSession: (id: string) => Promise<void>;
   duplicateSession: (id: string) => Promise<void>;
   clearSelection: () => void;
+  removeSelectedElement: (identity: string) => void;
+  setPickMulti: (multi: boolean) => void;
   startPicking: () => Promise<void>;
+  finishPicking: () => void;
   sendPrompt: (text: string, options?: SendPromptOptions) => Promise<boolean>;
   retryUserItem: (itemId: string) => Promise<void>;
   stopGeneration: () => Promise<void>;
@@ -146,6 +159,9 @@ export interface InspectorActions {
   resyncActiveSession: (reason?: string) => Promise<void>;
   reconnectBridge: () => void;
   setComposerDraft: (text: string) => void;
+  addComposerAttachments: (items: ComposerAttachment[]) => void;
+  removeComposerAttachment: (id: string) => void;
+  clearComposerAttachments: () => void;
   dismissToast: (id: number) => void;
   pushToast: (kind: ToastMessage['kind'], message: string) => void;
 }
@@ -217,11 +233,15 @@ const INITIAL_STATE: InspectorState = {
   modelsFetchedAt: null,
   modelsLoading: false,
   modelsError: undefined,
+  agents: [],
+  agentsLoading: false,
   modelSelectorOpen: false,
   pendingPermissions: [],
   pendingForms: [],
   picking: false,
+  pickMulti: false,
   composerDraft: '',
+  composerAttachments: [],
   toasts: [],
 };
 
@@ -233,12 +253,13 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   let sessionStore: KeyValueStore | null = null;
   let timelineStore: TimelineStore | null = null;
   let bridge: BridgeClient | null = null;
-  let pendingSelection: PendingSelection | null = null;
+  let pendingSelections: Array<{ selection: PendingSelection; append: boolean }> = [];
   let timelineSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let pickTimeout: ReturnType<typeof setTimeout> | null = null;
   let resyncTicket = 0;
   let toastSeq = 0;
   let lastLocateKey = '';
+  let lastAgentsDir = '';
   let activeTabTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingActiveTabUrl: string | undefined;
   let activeTabTarget: { tabId: number; url: string } | null = null;
@@ -331,22 +352,34 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   function syncProcessingOverlay(sessionId: string): void {
     const state = get();
     const session = state.sessions[sessionId];
-    const element = session?.selectedElement ?? null;
-    if (!session || session.status !== 'running' || !element) {
-      if (overlaySignatures.has(sessionId)) hideProcessingOverlay(sessionId);
+    const elements = session?.selectedElements ?? [];
+    if (!session || session.status !== 'running' || elements.length === 0) {
+      // Always tell the page to clear this session's highlight — a missed hide
+      // from an earlier run must never stay behind and overlap the next pick.
+      hideProcessingOverlay(sessionId);
       return;
     }
     const label = overlayLabelFor(sessionId);
-    const signature = [element.tabId ?? '', element.pageUrl, element.selector, label].join('|');
+    const targets = elements.map((element) => ({
+      selector: element.selector,
+      ...(element.shadowPath && element.shadowPath.length > 1 ? { shadowPath: element.shadowPath } : {}),
+    }));
+    const primary = elements[0]!;
+    const signature = [
+      primary.tabId ?? '',
+      primary.pageUrl,
+      targets.map((target) => `${target.selector}${target.shadowPath ? `@${target.shadowPath.join('>>>')}` : ''}`).join(','),
+      label,
+    ].join('|');
     if (overlaySignatures.get(sessionId) === signature) return;
     overlaySignatures.set(sessionId, signature);
     sendOverlayMessage({
       type: 'inspector:overlay-show',
       entry: {
         sessionId,
-        tabId: element.tabId ?? null,
-        pageUrl: element.pageUrl,
-        selector: element.selector,
+        tabId: primary.tabId ?? null,
+        pageUrl: primary.pageUrl,
+        targets,
         label,
         startedAt: session.updatedAt || Date.now(),
       },
@@ -471,7 +504,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   }
 
   function isPristineSession(session: SidebarSession): boolean {
-    return !session.opencodeSessionId && session.lastMessagePreview === '' && session.selectedElement === null;
+    return !session.opencodeSessionId && session.lastMessagePreview === '' && session.selectedElements.length === 0;
   }
 
   function applyDetectedProject(project: ProjectContext): void {
@@ -481,6 +514,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
     if (localStore) {
       void localStore.set(STORAGE_KEYS.projectCache, { project, cachedAt: Date.now() }).catch(() => undefined);
     }
+    void get().refreshAgents(project.directory, directoryChanged);
     if (!directoryChanged) {
       const state = get();
       if (!state.activeSessionId && Object.keys(state.sessions).length === 0) {
@@ -530,6 +564,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       const project = await bridge.rpc('project.detect', { directory }, { timeoutMs: 20_000 });
       applyDetectedProject(project);
       void get().refreshModels(false, true);
+      void get().refreshAgents(directory, true);
     } catch {
       set({ projectLoading: false });
     }
@@ -541,6 +576,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       projectName: project.name,
       directory: project.directory,
       model: initialModelFor(project.id),
+      agent: 'build',
     });
     set((s) => ({
       sessions: { ...s.sessions, [session.id]: session },
@@ -558,9 +594,9 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   }
 
   /* ------------------------------ selection ---------------------------- */
-  async function applySelection(selection: PendingSelection): Promise<void> {
+  async function applySelection(selection: PendingSelection, append = false): Promise<void> {
     if (selection.pageUrl) {
-      await get().detectProject({ silent: true, url: selection.pageUrl, force: true });
+      await get().detectProject({ silent: true, url: selection.pageUrl, force: !append });
     }
     const state = get();
     let targetId = state.activeSessionId;
@@ -568,7 +604,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       if (state.project) {
         targetId = createLocalSession(state.project).id;
       } else {
-        pendingSelection = selection;
+        pendingSelections.push({ selection, append });
         return;
       }
     }
@@ -579,21 +615,42 @@ export const useInspector = create<InspectorStore>()((set, get) => {
     }
     const session = get().sessions[targetId];
     if (!session) return;
-    if (session.selectedElement && session.selectedElement.capturedAt > selection.capturedAt) return;
     const element: SelectedElement = toSessionElement(enriched);
-    patchSession(targetId, (s) => ({ ...s, selectedElement: element, updatedAt: Date.now() }), { persist: true });
+    if (!append) {
+      const first = session.selectedElements[0];
+      if (first && first.capturedAt > selection.capturedAt) return;
+    }
+    patchSession(
+      targetId,
+      (s) => {
+        let selectedElements: SelectedElement[];
+        if (append) {
+          const identity = elementIdentity(element);
+          const existingIndex = s.selectedElements.findIndex((item) => elementIdentity(item) === identity);
+          selectedElements =
+            existingIndex >= 0
+              ? s.selectedElements.map((item, index) => (index === existingIndex ? element : item))
+              : [...s.selectedElements, element];
+        } else {
+          selectedElements = [element];
+        }
+        return { ...s, selectedElements, updatedAt: Date.now() };
+      },
+      { persist: true },
+    );
     syncProcessingOverlay(targetId);
     if (sessionStore) void sessionStore.set(STORAGE_KEYS.pendingSelection, enriched).catch(() => undefined);
-    pendingSelection = null;
   }
 
-  async function capturePendingSelection(selection: PendingSelection): Promise<void> {
-    set({ picking: false });
-    if (pickTimeout) {
-      clearTimeout(pickTimeout);
-      pickTimeout = null;
+  async function capturePendingSelection(selection: PendingSelection, append = false): Promise<void> {
+    if (!append) {
+      set({ picking: false });
+      if (pickTimeout) {
+        clearTimeout(pickTimeout);
+        pickTimeout = null;
+      }
     }
-    await applySelection(selection);
+    await applySelection(selection, append);
   }
 
   /* --------------------------- OpenCode session ------------------------ */
@@ -612,6 +669,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         directory: current.directory,
         title: current.title,
         model: current.model,
+        agent: current.agent,
       });
       patchSession(
         sessionId,
@@ -623,6 +681,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           // A new OpenCode session has no element context yet: include it again.
           lastSentElementFingerprint: null,
           ...(created.model ? { model: created.model } : {}),
+          ...(created.agent ? { agent: created.agent } : {}),
           ...(created.title && created.title.trim() && s.title === DEFAULT_SESSION_TITLE ? { title: created.title.trim() } : {}),
         }),
         { persist: true },
@@ -851,6 +910,12 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         }
         break;
       }
+      case 'session.agent.selected': {
+        const agent = typeof data.agent === 'string' && data.agent.trim() ? data.agent.trim() : '';
+        if (!agent) break;
+        patchSession(session.id, (s) => (s.agent === agent ? s : { ...s, agent }), { persist: true });
+        break;
+      }
       case 'session.renamed': {
         const title = typeof data.title === 'string' ? data.title.trim() : '';
         if (title && title !== session.title) {
@@ -951,7 +1016,10 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       set({ opencode: status });
       if (status.state === 'connected' && !wasConnected) {
         if (get().activeSessionId) void get().resyncActiveSession('opencode-connected');
-        if (get().project) void get().refreshModels(false, true);
+        if (get().project) {
+          void get().refreshModels(false, true);
+          void get().refreshAgents(get().project?.directory, false);
+        }
       }
       return;
     }
@@ -1023,6 +1091,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           ...s,
           ...titlePatch,
           ...(lookup.model ? { model: lookup.model } : {}),
+          ...(lookup.agent ? { agent: lookup.agent } : {}),
           status,
           needsResync: false,
           opencodeMissing: false,
@@ -1070,10 +1139,10 @@ export const useInspector = create<InspectorStore>()((set, get) => {
   function handleRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender): void {
     if (sender.tab) return; // only background broadcasts (avoid duplicates from content scripts)
     if (!message || typeof message !== 'object') return;
-    const msg = message as { type?: string; selection?: unknown; url?: string; tabId?: unknown };
+    const msg = message as { type?: string; selection?: unknown; append?: boolean; url?: string; tabId?: unknown };
     if (msg.type === 'inspector:selection') {
       const selection = normalizeSelection(msg.selection);
-      if (selection) void capturePendingSelection(selection);
+      if (selection) void capturePendingSelection(selection, msg.append === true);
     } else if (msg.type === 'inspector:active-tab') {
       // Follow the page the developer is looking at; the bridge decides if it maps to a project.
       if (typeof msg.url !== 'string' || !/^https?:\/\//i.test(msg.url)) return;
@@ -1088,7 +1157,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         pendingActiveTabUrl = undefined;
         if (next) void get().detectProject({ silent: true, url: next });
       }, 300);
-    } else if (msg.type === 'inspector:picker-cancelled') {
+    } else if (msg.type === 'inspector:picker-cancelled' || msg.type === 'inspector:picker-finished') {
       set({ picking: false });
       if (pickTimeout) {
         clearTimeout(pickTimeout);
@@ -1121,21 +1190,24 @@ export const useInspector = create<InspectorStore>()((set, get) => {
     void (async () => {
       await get().detectProject({ silent: true, force: true });
       void get().refreshModels(true, true);
-      if (pendingSelection && get().activeSessionId) {
-        const selection = pendingSelection;
-        pendingSelection = null;
-        void applySelection(selection);
+      void get().refreshAgents(undefined, false);
+      if (pendingSelections.length && get().activeSessionId) {
+        const queue = pendingSelections.splice(0);
+        void (async () => {
+          for (const item of queue) await applySelection(item.selection, item.append);
+        })();
       }
     })();
   }
 
   /* ----------------------- selection pending replay -------------------- */
   function tryApplyPendingSelection(): void {
-    if (!pendingSelection) return;
+    if (!pendingSelections.length) return;
     if (!get().activeSessionId) return;
-    const selection = pendingSelection;
-    pendingSelection = null;
-    void applySelection(selection);
+    const queue = pendingSelections.splice(0);
+    void (async () => {
+      for (const item of queue) await applySelection(item.selection, item.append);
+    })();
   }
 
   /* ------------------------------ actions ------------------------------ */
@@ -1183,7 +1255,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         if (storedPending) {
           const normalized = normalizeSelection(storedPending);
           if (normalized && Date.now() - (normalized.receivedAt ?? normalized.capturedAt) < 24 * 60 * 60_000) {
-            pendingSelection = normalized;
+            pendingSelections = [{ selection: normalized, append: false }];
           }
         }
 
@@ -1311,6 +1383,74 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         const message = err instanceof Error ? err.message : String(err);
         set({ modelsLoading: false, modelsError: message });
         if (!silent) pushToast('error', `Gagal memuat daftar model: ${message}`);
+      }
+    },
+
+    async refreshAgents(directory, force = false) {
+      const state = get();
+      const dir = (directory ?? state.project?.directory ?? selectActiveSession(state)?.directory ?? '').trim();
+      if (!dir) return;
+      if (!bridge || bridge.getLinkState() !== 'connected') return;
+      if (!force && dir === lastAgentsDir && state.agents.length > 0) return;
+      set({ agentsLoading: true });
+      try {
+        const res = await bridge.rpc('agent.list', { directory: dir }, { timeoutMs: 30_000 });
+        const currentDir = (get().project?.directory ?? selectActiveSession(get())?.directory ?? '').trim();
+        if (currentDir !== dir) return;
+        lastAgentsDir = dir;
+        set({ agents: res.agents, agentsLoading: false });
+      } catch {
+        set({ agentsLoading: false });
+      }
+    },
+
+    async switchAgent(agent) {
+      const nextAgent = agent.trim();
+      const session = active();
+      if (!session || !nextAgent || session.agent === nextAgent) return;
+      if (get().picking) get().finishPicking();
+      if (session.status === 'running') {
+        pushToast('warning', 'Tunggu proses selesai sebelum mengganti mode.');
+        return;
+      }
+      try {
+        let applied = nextAgent;
+        if (session.opencodeSessionId && !session.opencodeMissing && bridge?.getLinkState() === 'connected') {
+          try {
+            const res = await bridge.rpc(
+              'agent.switch',
+              { sessionId: session.opencodeSessionId, agent: nextAgent },
+              { timeoutMs: 20_000 },
+            );
+            applied = res.agent || nextAgent;
+          } catch (err) {
+            if (err instanceof BridgeRpcError && err.code === 'session_not_found') {
+              patchSession(session.id, (s) => ({ ...s, opencodeMissing: true }), { persist: true });
+              pushToast(
+                'warning',
+                'Sesi OpenCode tidak ditemukan. Mode disimpan lokal dan dipakai setelah melanjutkan dengan ringkasan.',
+              );
+            } else {
+              throw err;
+            }
+          }
+        }
+        patchSession(session.id, (s) => ({ ...s, agent: applied, updatedAt: Date.now() }), { persist: true });
+        const label = applied === 'plan' ? 'Plan' : applied === 'build' ? 'Build' : applied;
+        if (applied !== nextAgent) {
+          pushToast('warning', `OpenCode memakai mode ${label}, bukan ${nextAgent}.`);
+        }
+        if (get().activeSessionId === session.id && get().timeline.length > 0) {
+          appendSystemItem(`Mode diubah ke ${label}`, 'info', false);
+        } else {
+          pushToast('success', `Mode ${label} aktif.`);
+        }
+      } catch (err) {
+        if (err instanceof BridgeRpcError && err.code === 'bridge_disconnected') {
+          pushToast('error', 'Local Bridge terputus; mode belum diubah.');
+        } else {
+          pushToast('error', `Gagal mengganti mode: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     },
 
@@ -1477,10 +1617,29 @@ export const useInspector = create<InspectorStore>()((set, get) => {
     clearSelection() {
       const session = active();
       if (!session) return;
-      patchSession(session.id, (s) => ({ ...s, selectedElement: null, updatedAt: Date.now() }), { persist: true });
+      patchSession(session.id, (s) => ({ ...s, selectedElements: [], updatedAt: Date.now() }), { persist: true });
       syncProcessingOverlay(session.id);
-      pendingSelection = null;
+      pendingSelections = [];
       if (sessionStore) void sessionStore.remove(STORAGE_KEYS.pendingSelection).catch(() => undefined);
+    },
+
+    removeSelectedElement(identity) {
+      const session = active();
+      if (!session) return;
+      patchSession(
+        session.id,
+        (s) => ({
+          ...s,
+          selectedElements: s.selectedElements.filter((item) => elementIdentity(item) !== identity),
+          updatedAt: Date.now(),
+        }),
+        { persist: true },
+      );
+      syncProcessingOverlay(session.id);
+    },
+
+    setPickMulti(multi) {
+      set({ pickMulti: multi });
     },
 
     async startPicking() {
@@ -1493,12 +1652,12 @@ export const useInspector = create<InspectorStore>()((set, get) => {
           set({ picking: false });
           pushToast('info', 'Mode pilih elemen berakhir. Klik "Pilih elemen" kalau mau mencoba lagi.');
         }
-      }, 60_000);
+      }, 120_000);
       try {
         // Pass the cached active tab so startPicker() reaches
         // permissions.request() synchronously inside this click handler
         // (Firefox drops the user gesture after an awaited API call).
-        const res = await startPicker(activeTabTarget);
+        const res = await startPicker(activeTabTarget, { multi: get().pickMulti });
         if (!res.ok) {
           set({ picking: false });
           if (pickTimeout) {
@@ -1511,6 +1670,16 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         set({ picking: false });
         pushToast('error', `Gagal memulai pemilih elemen: ${err instanceof Error ? err.message : String(err)}`);
       }
+    },
+
+    finishPicking() {
+      if (!get().picking) return;
+      set({ picking: false });
+      if (pickTimeout) {
+        clearTimeout(pickTimeout);
+        pickTimeout = null;
+      }
+      void stopPicker(activeTabTarget);
     },
 
     async sendPrompt(text, options = {}) {
@@ -1534,13 +1703,17 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         }
       }
 
-      const attachScreenshot = options.attachScreenshot === true && Boolean(session.selectedElement?.screenshot);
-      if (attachScreenshot) {
+      const attachScreenshot =
+        options.attachScreenshot === true && session.selectedElements.some((item) => Boolean(item.screenshot));
+      const attachments = (options.attachments ?? get().composerAttachments).filter(
+        (item) => typeof item?.dataUrl === 'string' && item.dataUrl.startsWith('data:image/'),
+      );
+      if (attachScreenshot || attachments.length > 0) {
         const effective = selectEffectiveModel(get(), session);
         if (effective.info && !effective.info.capabilities.input.includes('image')) {
           pushToast(
             'warning',
-            `Model ${effective.info.name} tidak mendukung input gambar. Nonaktifkan lampiran screenshot atau pilih model lain.`,
+            `Model ${effective.info.name} tidak mendukung input gambar. Nonaktifkan lampiran screenshot/gambar atau pilih model lain.`,
           );
           return false;
         }
@@ -1550,6 +1723,7 @@ export const useInspector = create<InspectorStore>()((set, get) => {
         userText: raw,
         session,
         attachScreenshot,
+        attachments,
         extraContext: options.extraContext,
       });
       const userItem: UserItem = {
@@ -1603,7 +1777,8 @@ export const useInspector = create<InspectorStore>()((set, get) => {
       const built = buildPrompt({
         userText: item.text,
         session,
-        attachScreenshot: item.meta?.screenshotAttached === true && Boolean(session.selectedElement?.screenshot),
+        attachScreenshot:
+          item.meta?.screenshotAttached === true && session.selectedElements.some((item) => Boolean(item.screenshot)),
       });
       await deliverPrompt(session.id, retried.id, built, false);
     },
@@ -1790,6 +1965,28 @@ export const useInspector = create<InspectorStore>()((set, get) => {
 
     setComposerDraft(text) {
       set({ composerDraft: text });
+    },
+
+    addComposerAttachments(items) {
+      const clean = items.filter(
+        (item): item is ComposerAttachment =>
+          Boolean(item) && typeof item.id === 'string' && typeof item.dataUrl === 'string' && item.dataUrl.startsWith('data:image/'),
+      );
+      if (!clean.length) return;
+      set((s) => {
+        const seen = new Set(s.composerAttachments.map((item) => item.id));
+        return {
+          composerAttachments: [...s.composerAttachments, ...clean.filter((item) => !seen.has(item.id))],
+        };
+      });
+    },
+
+    removeComposerAttachment(id) {
+      set((s) => ({ composerAttachments: s.composerAttachments.filter((item) => item.id !== id) }));
+    },
+
+    clearComposerAttachments() {
+      set({ composerAttachments: [] });
     },
 
     dismissToast(id) {

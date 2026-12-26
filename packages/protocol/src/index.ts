@@ -50,6 +50,20 @@ export interface ProviderInfo {
   activation?: string;
 }
 
+/** Sanitized OpenCode agent metadata (no system prompt, request config, or permissions). */
+export interface AgentInfo {
+  id: string;
+  name: string;
+  description?: string;
+  mode: 'primary' | 'subagent' | 'all' | string;
+  hidden?: boolean;
+  color?: string;
+}
+
+export interface AgentsResult {
+  agents: AgentInfo[];
+}
+
 export interface ModelsResult {
   providers: ProviderInfo[];
   models: ModelInfo[];
@@ -99,6 +113,7 @@ export interface CreatedSession {
   id: string;
   title?: string;
   model?: ModelRef;
+  agent?: string;
   createdAt?: number;
 }
 
@@ -107,6 +122,7 @@ export interface SessionLookup {
   sessionId: string;
   title?: string;
   model?: ModelRef;
+  agent?: string;
 }
 
 export interface SessionContextUsage {
@@ -231,6 +247,7 @@ export const FORWARDED_OPENCODE_EVENTS = [
   'session.renamed',
   'session.deleted',
   'session.model.selected',
+  'session.agent.selected',
   'session.execution.started',
   'session.execution.succeeded',
   'session.execution.failed',
@@ -271,6 +288,8 @@ export interface RpcMap {
   'project.detect': { params: { directory: string }; result: ProjectContext };
   'project.locate': { params: { url?: string; port?: number }; result: ProjectLocateResult };
   'models.list': { params: { directory: string; refresh?: boolean }; result: ModelsResult };
+  'agent.list': { params: { directory: string }; result: AgentsResult };
+  'agent.switch': { params: { sessionId: string; agent: string }; result: { ok: boolean; agent: string } };
   'session.create': {
     params: { directory: string; title?: string; model?: ModelRef | null; agent?: string };
     result: CreatedSession;
@@ -306,6 +325,8 @@ export const RPC_METHODS = [
   'project.detect',
   'project.locate',
   'models.list',
+  'agent.list',
+  'agent.switch',
   'session.create',
   'session.get',
   'session.context',

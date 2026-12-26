@@ -8,7 +8,7 @@
  *   on an element — even when the page reloads mid-run.
  */
 
-import { processOverlayMain, type ProcessOverlayPayload } from '../content/processOverlay';
+import { processOverlayMain, type ProcessOverlayPayload, type ProcessOverlayTarget } from '../content/processOverlay';
 import { ext } from '../core/browserApi';
 
 const PENDING_SELECTION_KEY = 'inspector.pendingSelection';
@@ -54,10 +54,12 @@ void configurePanelBehavior();
 interface SelectionMessage {
   type: 'inspector:selection';
   selection: Record<string, unknown> & { rect?: { width: number; height: number } };
+  /** True when the pick was added to an existing multi-selection. */
+  append?: boolean;
 }
 
 interface PickerLifecycleMessage {
-  type: 'inspector:picker-cancelled' | 'inspector:picker-started';
+  type: 'inspector:picker-cancelled' | 'inspector:picker-started' | 'inspector:picker-finished';
 }
 
 /* --------------------------- Processing overlay ------------------------ */
@@ -65,7 +67,7 @@ interface PickerLifecycleMessage {
 interface StoredOverlay {
   sessionId: string;
   tabId: number;
-  selector: string;
+  targets: ProcessOverlayTarget[];
   label: string;
   pageUrl: string;
   startedAt: number;
@@ -78,7 +80,10 @@ interface OverlayShowMessage {
     sessionId: string;
     tabId?: number | null;
     pageUrl?: string;
-    selector: string;
+    targets?: ProcessOverlayTarget[];
+    /** Legacy single-target payload. */
+    selector?: string;
+    shadowPath?: string[];
     label: string;
     startedAt: number;
   };
@@ -157,7 +162,7 @@ function latestForTab(overlays: Record<string, StoredOverlay>, tabId: number): S
 }
 
 function toPayload(entry: StoredOverlay): ProcessOverlayPayload {
-  return { selector: entry.selector, label: entry.label };
+  return { targets: entry.targets, label: entry.label };
 }
 
 async function injectOverlay(tabId: number, payload: ProcessOverlayPayload): Promise<boolean> {
@@ -182,17 +187,42 @@ async function pushOverlayToTab(tabId: number, payload: ProcessOverlayPayload | 
 async function handleOverlayMessage(message: OverlayMessage): Promise<unknown> {
   if (message.type === 'inspector:overlay-show') {
     const incoming = message.entry;
-    if (!incoming || typeof incoming.sessionId !== 'string' || !incoming.selector) return { ok: false };
+    if (!incoming || typeof incoming.sessionId !== 'string') return { ok: false };
+    const targets: ProcessOverlayTarget[] = Array.isArray(incoming.targets)
+      ? incoming.targets
+          .filter((target) => target && typeof target.selector === 'string' && target.selector)
+          .map((target) => ({
+            selector: target.selector,
+            ...(Array.isArray(target.shadowPath) && target.shadowPath.length > 1
+              ? { shadowPath: target.shadowPath.filter((part): part is string => typeof part === 'string') }
+              : {}),
+          }))
+      : typeof incoming.selector === 'string' && incoming.selector
+        ? [
+            {
+              selector: incoming.selector,
+              ...(Array.isArray(incoming.shadowPath) && incoming.shadowPath.length > 1
+                ? { shadowPath: incoming.shadowPath.filter((part): part is string => typeof part === 'string') }
+                : {}),
+            },
+          ]
+        : [];
+    if (!targets.length) return { ok: false };
     return enqueueOverlay(async () => {
       const tabId = await resolveTargetTab(incoming.tabId, incoming.pageUrl ?? '');
       if (tabId === null) return { ok: false };
       const overlays = await readOverlays();
       const previous = overlays[incoming.sessionId];
       const now = Date.now();
+      // Only one active processing highlight per tab: a newer prompt/element
+      // replaces any stale highlight left by an earlier run or session.
+      for (const [id, entry] of Object.entries(overlays)) {
+        if (id !== incoming.sessionId && entry.tabId === tabId) delete overlays[id];
+      }
       overlays[incoming.sessionId] = {
         sessionId: incoming.sessionId,
         tabId,
-        selector: incoming.selector,
+        targets,
         label: incoming.label || 'Sedang mengerjakan perubahan',
         pageUrl: incoming.pageUrl ?? '',
         startedAt: previous?.startedAt ?? incoming.startedAt ?? now,
@@ -260,19 +290,21 @@ ext.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     void ext.storage.session.set({ [PENDING_SELECTION_KEY]: pending }).catch(() => undefined);
     // Broadcast to open side panels/sidebars. Their listener ignores direct tab messages
     // (sender.tab set), so this rebroadcast is the single path they handle.
-    void ext.runtime.sendMessage({ type: 'inspector:selection', selection: pending }).catch(() => undefined);
+    void ext.runtime
+      .sendMessage({ type: 'inspector:selection', selection: pending, ...(msg.append === true ? { append: true } : {}) })
+      .catch(() => undefined);
     sendResponse({ ok: true });
     return;
   }
 
-  if (msg.type === 'inspector:picker-cancelled') {
-    void ext.runtime.sendMessage({ type: 'inspector:picker-cancelled' }).catch(() => undefined);
+  if (
+    msg.type === 'inspector:picker-cancelled' ||
+    msg.type === 'inspector:picker-started' ||
+    msg.type === 'inspector:picker-finished'
+  ) {
+    void ext.runtime.sendMessage({ type: msg.type }).catch(() => undefined);
     sendResponse({ ok: true });
     return;
-  }
-
-  if (msg.type === 'inspector:picker-started') {
-    sendResponse({ ok: true });
   }
 });
 

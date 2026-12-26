@@ -122,6 +122,7 @@ async function configureViaSettings(page: Page, bridge: FakeBridge): Promise<voi
 
 interface OverlayProbe {
   hosts: number;
+  boxes: number;
   hasBox: boolean;
   label: string | null;
   boxRect: { left: number; top: number; width: number; height: number } | null;
@@ -138,6 +139,7 @@ async function readOverlay(page: Page): Promise<OverlayProbe> {
     const rect = box?.getBoundingClientRect();
     return {
       hosts: host ? 1 : 0,
+      boxes: shadow?.querySelectorAll('.box').length ?? 0,
       hasBox: visible,
       label,
       boxRect:
@@ -283,4 +285,69 @@ test('element highlight stays on the page while processing and survives a reload
   await expect.poll(async () => (await readOverlay(sitePage)).hosts, { timeout: 10_000 }).toBe(0);
   await expect(page.locator('.element-live')).toHaveCount(0);
   await expect(page.locator('.composer-chips .chip-live')).toHaveCount(0);
+
+  // Choosing another element and prompting again must move the one highlight,
+  // never leave the old element highlighted or resurrect a stale overlay.
+  await sitePage.evaluate(() => {
+    const second = document.createElement('section');
+    second.id = 'hero-2';
+    second.style.cssText = 'margin: 40px 24px; padding: 18px; border: 1px solid #999;';
+    second.textContent = 'Element kedua';
+    document.body.appendChild(second);
+  });
+
+  await page.evaluate(
+    ({ tabId, url }) =>
+      chrome.runtime.sendMessage({
+        type: 'inspector:overlay-show',
+        entry: {
+          sessionId: 'stale-old-session',
+          tabId,
+          pageUrl: url,
+          selector: '#hero',
+          label: 'Sesi lama',
+          startedAt: Date.now(),
+        },
+      }),
+    { tabId, url: fixture.url },
+  );
+  await expect.poll(async () => (await readOverlay(sitePage)).hasBox, { timeout: 10_000 }).toBe(true);
+
+  await sw.evaluate(
+    (selection) => chrome.runtime.sendMessage({ type: 'inspector:selection', selection }),
+    {
+      tag: 'section',
+      id: 'hero-2',
+      classes: [],
+      selector: '#hero-2',
+      textPreview: 'Element kedua',
+      attributes: {},
+      rect: { x: 24, y: 500, width: 300, height: 80 },
+      viewport: { width: VIEWPORT.width, height: VIEWPORT.height, dpr: 1 },
+      pageUrl: fixture.url,
+      pageTitle: 'Overlay Fixture',
+      screenshot: null,
+      component: null,
+      capturedAt: Date.now(),
+      tabId,
+    },
+  );
+  await expect(page.locator('.element-selector-inline')).toHaveText('#hero-2');
+
+  const promptP2 = bridge.waitForRpc('session.prompt');
+  await promptBox.fill('Perbaiki elemen kedua.');
+  await promptBox.press('Enter');
+  await promptP2;
+
+  await expect.poll(async () => (await readOverlay(sitePage)).hasBox, { timeout: 10_000 }).toBe(true);
+  const moved = await readOverlay(sitePage);
+  expect(moved.hosts).toBe(1);
+  expect(moved.boxes).toBe(1);
+  const secondBox = await sitePage.locator('#hero-2').boundingBox();
+  expect(secondBox).not.toBeNull();
+  expect(Math.abs(moved.boxRect!.left - (secondBox!.x - 2))).toBeLessThan(2);
+  expect(Math.abs(moved.boxRect!.top - (secondBox!.y - 2))).toBeLessThan(2);
+
+  bridge.emitOpencode('session.execution.succeeded', { sessionID: SID }, Date.now() + 20);
+  await expect.poll(async () => (await readOverlay(sitePage)).hosts, { timeout: 10_000 }).toBe(0);
 });

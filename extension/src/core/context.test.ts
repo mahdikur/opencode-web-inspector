@@ -20,9 +20,9 @@ function element(overrides: Partial<SelectedElement> = {}): SelectedElement {
   };
 }
 
-function session(overrides: Partial<SidebarSession> = {}): Pick<SidebarSession, 'selectedElement' | 'lastSentElementFingerprint' | 'handoffSummary'> {
+function session(overrides: Partial<SidebarSession> = {}): Pick<SidebarSession, 'selectedElements' | 'lastSentElementFingerprint' | 'handoffSummary'> {
   return {
-    selectedElement: null,
+    selectedElements: [],
     lastSentElementFingerprint: null,
     handoffSummary: null,
     ...overrides,
@@ -50,6 +50,44 @@ describe('buildElementContext', () => {
     expect(text).toContain('Bangun toko online lebih cepat');
     expect(text).toContain('</element_context>');
   });
+
+  it('numbers multiple selected elements and reports their selectors in metadata', () => {
+    const a = element();
+    const b = element({ selector: '#hero .cta', tag: 'button', id: null, classes: ['cta'] });
+    const built = buildPrompt({ userText: 'Samakan keduanya', session: session({ selectedElements: [a, b] }) });
+    expect(built.text).toContain('## Elemen 1');
+    expect(built.text).toContain('## Elemen 2');
+    expect(built.text).toContain('Selector CSS: `#hero .cta`');
+    expect(built.meta.elementSelector).toBe('#hero');
+    expect(built.meta.elementSelectors).toEqual(['#hero', '#hero .cta']);
+  });
+
+  it('attaches screenshots for every selected element', () => {
+    const a = element();
+    const b = element({ selector: '#hero .cta', tag: 'button', id: null });
+    const built = buildPrompt({ userText: 'x', session: session({ selectedElements: [a, b] }), attachScreenshot: true });
+    expect(built.files.map((file) => file.name)).toEqual(['selected-element-1-section.jpg', 'selected-element-2-button.jpg']);
+    expect(built.meta.screenshotAttached).toBe(true);
+  });
+
+  it('includes pasted/dropped composer images as files with an attachment count', () => {
+    const attachment = {
+      id: 'img_1',
+      name: 'clip.png',
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAAA',
+      size: 22,
+    };
+    const built = buildPrompt({ userText: 'Lihat gambar', session: session(), attachments: [attachment] });
+    expect(built.files).toEqual([
+      {
+        uri: attachment.dataUrl,
+        name: 'clip.png',
+        description: 'Lampiran gambar clip.png',
+      },
+    ]);
+    expect(built.meta.attachmentCount).toBe(1);
+  });
 });
 
 describe('buildPrompt', () => {
@@ -64,7 +102,7 @@ describe('buildPrompt', () => {
 
   it('prepends element context once and remembers the fingerprint', () => {
     const el = element();
-    const first = buildPrompt({ userText: 'Ubah spacing card', session: session({ selectedElement: el }) });
+    const first = buildPrompt({ userText: 'Ubah spacing card', session: session({ selectedElements: [el] }) });
     expect(first.contextIncluded).toBe(true);
     expect(first.fingerprintToStore).toBe(elementFingerprint(el));
     expect(first.meta.elementSelector).toBe('#hero');
@@ -74,7 +112,7 @@ describe('buildPrompt', () => {
     // Next turn with the same element: no repeated DOM context.
     const second = buildPrompt({
       userText: 'Sekarang untuk mobile',
-      session: session({ selectedElement: el, lastSentElementFingerprint: first.fingerprintToStore! }),
+      session: session({ selectedElements: [el], lastSentElementFingerprint: first.fingerprintToStore! }),
     });
     expect(second.contextIncluded).toBe(false);
     expect(second.text).toBe('Sekarang untuk mobile');
@@ -83,7 +121,7 @@ describe('buildPrompt', () => {
     // A different element is a delta again.
     const third = buildPrompt({
       userText: 'Perbaiki tombol ini',
-      session: session({ selectedElement: element({ selector: '#hero .cta' }), lastSentElementFingerprint: first.fingerprintToStore! }),
+      session: session({ selectedElements: [element({ selector: '#hero .cta' })], lastSentElementFingerprint: first.fingerprintToStore! }),
     });
     expect(third.contextIncluded).toBe(true);
     expect(third.text).toContain('Selector CSS: `#hero .cta`');
@@ -104,7 +142,7 @@ describe('buildPrompt', () => {
   it('orders handoff, element context, extra context, then instruction', () => {
     const built = buildPrompt({
       userText: 'Instruksi',
-      session: session({ selectedElement: element(), handoffSummary: 'ringkasan' }),
+      session: session({ selectedElements: [element()], handoffSummary: 'ringkasan' }),
       extraContext: 'Branch: feature/hero',
     });
     const order = ['<session_handoff>', '<element_context>', '<additional_context>', 'Instruksi'].map((token) =>
@@ -117,11 +155,11 @@ describe('buildPrompt', () => {
 
   it('attaches the screenshot as a data-url file only when requested', () => {
     const el = element();
-    const noAttach = buildPrompt({ userText: 'x', session: session({ selectedElement: el }), attachScreenshot: false });
+    const noAttach = buildPrompt({ userText: 'x', session: session({ selectedElements: [el] }), attachScreenshot: false });
     expect(noAttach.files).toEqual([]);
     expect(noAttach.meta.screenshotAttached).toBeUndefined();
 
-    const attached = buildPrompt({ userText: 'x', session: session({ selectedElement: el }), attachScreenshot: true });
+    const attached = buildPrompt({ userText: 'x', session: session({ selectedElements: [el] }), attachScreenshot: true });
     expect(attached.files).toHaveLength(1);
     expect(attached.files[0]).toMatchObject({ uri: el.screenshot, name: 'selected-element-section.jpg' });
     expect(attached.files[0]!.description).toContain('#hero');
@@ -129,7 +167,7 @@ describe('buildPrompt', () => {
 
     const withoutShot = buildPrompt({
       userText: 'x',
-      session: session({ selectedElement: element({ screenshot: null }) }),
+      session: session({ selectedElements: [element({ screenshot: null })] }),
       attachScreenshot: true,
     });
     expect(withoutShot.files).toEqual([]);

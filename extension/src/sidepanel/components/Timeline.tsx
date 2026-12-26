@@ -284,7 +284,8 @@ const EXAMPLE_PROMPTS = [
 
 function EmptyConversation({ onPickExample }: { onPickExample: (text: string) => void }) {
   const session = useInspector(selectActiveSession);
-  const hasElement = Boolean(session?.selectedElement);
+  const elements = session?.selectedElements ?? [];
+  const hasElement = elements.length > 0;
   return (
     <div className="empty-state conversation-empty">
       <img src={brandIcon} alt="" width={44} height={44} className="empty-logo" />
@@ -311,7 +312,13 @@ function EmptyConversation({ onPickExample }: { onPickExample: (text: string) =>
 
 function UserMessageView({ item, onRetry }: { item: UserItem; onRetry: () => void }) {
   const meta = item.meta;
-  const hasMeta = meta && (meta.elementSelector || meta.screenshotAttached || meta.extraContext || meta.handoff);
+  const hasMeta =
+    meta && (meta.elementSelector || meta.attachmentCount || meta.screenshotAttached || meta.extraContext || meta.handoff);
+  const elementSelectors = meta?.elementSelectors?.length
+    ? meta.elementSelectors
+    : meta?.elementSelector
+      ? [meta.elementSelector]
+      : [];
   return (
     <article className="msg-user">
       <div className="msg-meta">
@@ -322,9 +329,12 @@ function UserMessageView({ item, onRetry }: { item: UserItem; onRetry: () => voi
 
       {hasMeta ? (
         <div className="ctx-chips">
-          {meta?.elementSelector ? (
-            <span className="ctx-chip" title={meta.elementSelector}>
-              <CrosshairIcon size={10} /> Elemen · {truncate(meta.elementSelector, 26)}
+          {elementSelectors.length > 0 ? (
+            <span className="ctx-chip" title={elementSelectors.join('\n')}>
+              <CrosshairIcon size={10} />{' '}
+              {elementSelectors.length > 1
+                ? `${elementSelectors.length} elemen · ${truncate(elementSelectors[0]!, 18)}`
+                : `Elemen · ${truncate(elementSelectors[0]!, 26)}`}
             </span>
           ) : null}
           {meta?.handoff ? (
@@ -335,6 +345,11 @@ function UserMessageView({ item, onRetry }: { item: UserItem; onRetry: () => voi
           {meta?.extraContext ? (
             <span className="ctx-chip">
               <FileTextIcon size={10} /> Konteks tambahan
+            </span>
+          ) : null}
+          {meta?.attachmentCount ? (
+            <span className="ctx-chip">
+              <ImageIcon size={10} /> {meta.attachmentCount} gambar
             </span>
           ) : null}
           {meta?.screenshotAttached ? (

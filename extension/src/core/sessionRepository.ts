@@ -9,6 +9,7 @@ export interface CreateSessionInput {
   projectName: string;
   directory: string;
   model?: ModelRef | null;
+  agent?: string;
   now?: number;
 }
 
@@ -22,9 +23,10 @@ export function createSession(input: CreateSessionInput): SidebarSession {
     directory: input.directory,
     opencodeSessionId: null,
     opencodeMissing: false,
-    selectedElement: null,
+    selectedElements: [],
     lastSentElementFingerprint: null,
     handoffSummary: null,
+    agent: input.agent ?? 'build',
     model: input.model ?? null,
     modifiedFiles: [],
     diffFiles: [],
@@ -45,20 +47,33 @@ function isSessionLike(value: unknown): value is SidebarSession {
 
 /** Fill in fields that older/partial records may not have. */
 function hydrateSession(raw: SidebarSession): SidebarSession {
+  const { selectedElement: legacySelectedElement, ...rest } = raw as SidebarSession & { selectedElement?: unknown };
+  void legacySelectedElement;
+  const storedElements = Array.isArray(raw.selectedElements)
+    ? raw.selectedElements
+    : legacySelectedElement && typeof legacySelectedElement === 'object'
+      ? [legacySelectedElement]
+      : [];
+  const selectedElements = storedElements.filter(
+    (item): item is SidebarSession['selectedElements'][number] =>
+      Boolean(item) && typeof item === 'object' && typeof (item as { selector?: unknown }).selector === 'string',
+  );
   return {
     ...createSession({
       projectId: raw.projectId,
       projectName: raw.projectName || 'Project',
       directory: raw.directory,
       model: raw.model ?? null,
+      agent: typeof raw.agent === 'string' && raw.agent ? raw.agent : 'build',
       now: raw.createdAt || Date.now(),
     }),
-    ...raw,
+    ...rest,
     opencodeSessionId: raw.opencodeSessionId ?? null,
     opencodeMissing: raw.opencodeMissing === true,
-    selectedElement: raw.selectedElement ?? null,
+    selectedElements,
     lastSentElementFingerprint: raw.lastSentElementFingerprint ?? null,
     handoffSummary: raw.handoffSummary ?? null,
+    agent: typeof raw.agent === 'string' && raw.agent ? raw.agent : 'build',
     model: raw.model ?? null,
     modifiedFiles: Array.isArray(raw.modifiedFiles) ? raw.modifiedFiles : [],
     diffFiles: Array.isArray(raw.diffFiles) ? raw.diffFiles : [],
@@ -131,6 +146,14 @@ export function duplicateSession(
     title: `${source.title} (salinan)`.slice(0, 120),
     opencodeSessionId: options.opencodeSessionId,
     opencodeMissing: false,
+    selectedElements: source.selectedElements.map((element) => ({
+      ...element,
+      classes: [...element.classes],
+      attributes: { ...element.attributes },
+      rect: { ...element.rect },
+      ...(element.shadowPath ? { shadowPath: [...element.shadowPath] } : {}),
+      ...(element.component ? { component: { ...element.component } } : {}),
+    })),
     executionHistory: [...source.executionHistory],
     modifiedFiles: [...source.modifiedFiles],
     diffFiles: source.diffFiles.map((f) => ({ ...f })),

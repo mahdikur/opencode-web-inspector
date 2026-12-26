@@ -5,6 +5,8 @@ import type { Endpoint } from '@opencode/client/service';
 import { normalizeQuestionForm } from '@inspector/protocol';
 import {
   FORWARDED_OPENCODE_EVENTS,
+  type AgentInfo,
+  type AgentsResult,
   type BridgeErrorShape,
   type BridgeEvent,
   type BridgeStatus,
@@ -59,6 +61,11 @@ const paramSchemas = {
     port: z.number().int().min(1).max(65535).optional(),
   }),
   'models.list': z.object({ directory: directorySchema, refresh: z.boolean().optional() }),
+  'agent.list': z.object({ directory: directorySchema }),
+  'agent.switch': z.object({
+    sessionId: z.string().min(1),
+    agent: z.string().trim().min(1).max(120),
+  }),
   'session.create': z.object({
     directory: directorySchema,
     title: z.string().max(200).optional(),
@@ -134,7 +141,30 @@ interface RawSession {
   id: string;
   title?: string;
   model?: ModelRef;
+  agent?: string;
   time?: { created?: number; updated?: number };
+}
+
+interface RawAgent {
+  id?: string;
+  name?: string;
+  description?: string;
+  mode?: string;
+  hidden?: boolean;
+  color?: string;
+}
+
+function normalizeAgent(raw: RawAgent): AgentInfo | null {
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return null;
+  return {
+    id,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
+    ...(typeof raw.description === 'string' && raw.description.trim() ? { description: raw.description.trim() } : {}),
+    mode: typeof raw.mode === 'string' ? raw.mode : 'all',
+    ...(raw.hidden === true ? { hidden: true } : {}),
+    ...(typeof raw.color === 'string' && raw.color ? { color: raw.color } : {}),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -209,6 +239,7 @@ function sessionToCreated(raw: RawSession): CreatedSession {
     id: raw.id,
     title: raw.title,
     model: raw.model,
+    ...(raw.agent ? { agent: raw.agent } : {}),
     createdAt: raw.time?.created,
   };
 }
@@ -430,6 +461,10 @@ export class OpenCodeHost {
         return locateProject(params as RpcParams<'project.locate'>);
       case 'models.list':
         return this.listModels(params as RpcParams<'models.list'>);
+      case 'agent.list':
+        return this.listAgents(params as RpcParams<'agent.list'>);
+      case 'agent.switch':
+        return this.switchAgent(params as RpcParams<'agent.switch'>);
       case 'session.create':
         return this.createSession(params as RpcParams<'session.create'>);
       case 'session.get':
@@ -508,6 +543,28 @@ export class OpenCodeHost {
     }, 60_000);
   }
 
+  private async listAgents(params: RpcParams<'agent.list'>): Promise<AgentsResult> {
+    return this.call(async (client) => {
+      const res = await client.agent.list({ location: { directory: params.directory } });
+      const rawList = Array.isArray(res?.data) ? res.data : [];
+      const agents: AgentInfo[] = [];
+      for (const raw of rawList as RawAgent[]) {
+        if (!raw || raw.hidden) continue;
+        const agent = normalizeAgent(raw);
+        if (agent) agents.push(agent);
+      }
+      return { agents };
+    }, 30_000);
+  }
+
+  private async switchAgent(params: RpcParams<'agent.switch'>): Promise<{ ok: boolean; agent: string }> {
+    return this.call(async (client) => {
+      await client.session.switchAgent({ sessionID: params.sessionId, agent: params.agent });
+      const session = (await client.session.get({ sessionID: params.sessionId })) as RawSession;
+      return { ok: true, agent: typeof session.agent === 'string' && session.agent ? session.agent : params.agent };
+    });
+  }
+
   private async createSession(params: RpcParams<'session.create'>): Promise<CreatedSession> {
     return this.call(async (client) => {
       const created = await client.session.create({
@@ -524,7 +581,13 @@ export class OpenCodeHost {
     try {
       const session = await this.call(async (client) => client.session.get({ sessionID: params.sessionId }));
       const raw = session as RawSession;
-      return { exists: true, sessionId: raw.id, title: raw.title, model: raw.model };
+      return {
+        exists: true,
+        sessionId: raw.id,
+        title: raw.title,
+        model: raw.model,
+        ...(typeof raw.agent === 'string' && raw.agent ? { agent: raw.agent } : {}),
+      };
     } catch (err) {
       if (err instanceof BridgeError && err.code === 'session_not_found') {
         return { exists: false, sessionId: params.sessionId };

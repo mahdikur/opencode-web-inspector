@@ -22,6 +22,8 @@ export interface SelectedElement {
   id: string | null;
   classes: string[];
   selector: string;
+  /** Selectors from the document through nested shadow roots to this element (shadow DOM only). */
+  shadowPath?: string[];
   textPreview: string;
   attributes: Record<string, string>;
   rect: { x: number; y: number; width: number; height: number };
@@ -84,9 +86,20 @@ export type AssistantBlock =
 
 export interface UserItemMeta {
   elementSelector?: string;
+  elementSelectors?: string[];
   screenshotAttached?: boolean;
+  attachmentCount?: number;
   extraContext?: boolean;
   handoff?: boolean;
+}
+
+/** Image attached in the composer via paste, drag & drop, or the file picker. */
+export interface ComposerAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  dataUrl: string;
+  size: number;
 }
 
 export interface UserItem {
@@ -162,9 +175,11 @@ export interface SidebarSession {
   directory: string;
   opencodeSessionId: string | null;
   opencodeMissing: boolean;
-  selectedElement: SelectedElement | null;
+  selectedElements: SelectedElement[];
   lastSentElementFingerprint: string | null;
   handoffSummary: string | null;
+  /** OpenCode primary agent id ("build" or "plan"). */
+  agent: string;
   model: ModelRef | null;
   modifiedFiles: string[];
   diffFiles: DiffSummaryFile[];
@@ -209,6 +224,7 @@ export function diffFileToSummary(diff: FileDiffInfo): DiffSummaryFile {
 }
 
 export type {
+  AgentInfo,
   FileDiffInfo,
   ModelInfo,
   ModelRef,

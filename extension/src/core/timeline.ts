@@ -104,6 +104,13 @@ function parseInspectorMeta(metadata: unknown): UserItemMeta | undefined {
   if (!isRecord(insp)) return undefined;
   const meta: UserItemMeta = {};
   if (typeof insp.elementSelector === 'string') meta.elementSelector = insp.elementSelector;
+  if (Array.isArray(insp.elementSelectors)) {
+    const selectors = insp.elementSelectors.filter((item): item is string => typeof item === 'string');
+    if (selectors.length > 1) meta.elementSelectors = selectors;
+  }
+  if (typeof insp.attachmentCount === 'number' && insp.attachmentCount > 0) {
+    meta.attachmentCount = Math.floor(insp.attachmentCount);
+  }
   if (insp.screenshotAttached === true) meta.screenshotAttached = true;
   if (insp.extraContext === true) meta.extraContext = true;
   if (insp.handoff === true) meta.handoff = true;

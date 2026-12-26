@@ -13,12 +13,12 @@ export function buildHandoffSummary(session: SidebarSession, timeline: TimelineI
   lines.push(`Judul pekerjaan: ${session.title}`);
   lines.push(`Project: ${session.projectName} (${session.directory})`);
 
-  const element = session.selectedElement;
-  if (element) {
+  const elements = session.selectedElements;
+  for (const element of elements) {
     const component = element.component
       ? ` · component ${element.component.name}${element.component.sourceFile ? ` (${element.component.sourceFile}${element.component.line ? `:${element.component.line}` : ''})` : ''}`
       : '';
-    lines.push(`Elemen terpilih terakhir: \`${element.selector}\` di ${element.pageUrl}${component}`);
+    lines.push(`Elemen terpilih: \`${element.selector}\` di ${element.pageUrl}${component}`);
   }
 
   const files = session.diffFiles.length

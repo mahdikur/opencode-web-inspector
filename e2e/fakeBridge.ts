@@ -23,6 +23,7 @@ export interface FakeSession {
   id: string;
   title?: string;
   model?: { providerID: string; id: string; variant?: string };
+  agent?: string;
   directory?: string;
 }
 
@@ -126,6 +127,10 @@ export class FakeBridge {
     { id: 'other', name: 'Other Provider', activation: 'enabled' },
   ];
   defaultModelId = 'beta-vision';
+  agents = [
+    { id: 'build', name: 'Build', description: 'Terapkan perubahan file', mode: 'primary' },
+    { id: 'plan', name: 'Plan', description: 'Susun rencana tanpa mengubah file', mode: 'primary' },
+  ];
   diffFiles: Array<{ file: string; patch: string; additions: number; deletions: number; status: string }> = [];
   forkShouldFail = false;
   autoRespondSwitchModel = true;
@@ -405,18 +410,45 @@ export class FakeBridge {
         const defaultModel = this.models.find((m) => m.modelID === this.defaultModelId) ?? null;
         return { providers: this.providers, models: this.models, defaultModel, fetchedAt: Date.now() };
       }
+      case 'agent.list':
+        return { agents: this.agents.map((agent) => ({ ...agent })) };
+      case 'agent.switch': {
+        const session = this.sessions.get(params.sessionId);
+        if (!session) throw this.error('session_not_found', 'Session not found');
+        const next = String(params.agent ?? '');
+        if (!this.agents.some((agent) => agent.id === next)) {
+          throw this.error('bad_request', `Agent ${next} not found`);
+        }
+        const previous = session.agent;
+        session.agent = next;
+        this.emitOpencode('session.agent.selected', { sessionID: params.sessionId, agent: next, previous });
+        return { ok: true, agent: next };
+      }
       case 'session.create': {
         const id = `ses_fake_${++this.sessionSeq}`;
-        const session: FakeSession = { id, title: params?.title, model: params?.model ?? undefined, directory: params?.directory };
+        const agent = typeof params?.agent === 'string' && params.agent ? params.agent : 'build';
+        const session: FakeSession = {
+          id,
+          title: params?.title,
+          model: params?.model ?? undefined,
+          agent,
+          directory: params?.directory,
+        };
         this.sessions.set(id, session);
-        return { id, title: session.title, model: session.model, createdAt: Date.now() };
+        return { id, title: session.title, model: session.model, agent: session.agent, createdAt: Date.now() };
       }
       case 'session.get': {
         const session = this.sessions.get(params?.sessionId);
         if (!session || this.missingSessions.has(params.sessionId)) {
           return { exists: false, sessionId: params.sessionId };
         }
-        return { exists: true, sessionId: session.id, title: session.title, model: session.model };
+        return {
+          exists: true,
+          sessionId: session.id,
+          title: session.title,
+          model: session.model,
+          agent: session.agent,
+        };
       }
       case 'session.context': {
         const session = this.sessions.get(params?.sessionId);
@@ -459,12 +491,13 @@ export class FakeBridge {
           id,
           title: `${source.title ?? 'Sesi'} (fork)`,
           model: source.model ? { ...source.model } : undefined,
+          agent: source.agent,
           directory: source.directory,
         };
         this.sessions.set(id, copy);
         const messages = this.messagesBySession.get(source.id);
         if (messages) this.messagesBySession.set(id, structuredClone(messages));
-        return { id, title: copy.title, model: copy.model, createdAt: Date.now() };
+        return { id, title: copy.title, model: copy.model, agent: copy.agent, createdAt: Date.now() };
       }
       case 'session.diff':
         return { files: this.diffFiles };

@@ -5,7 +5,7 @@ Side panel Chrome & Firefox untuk [OpenCode V2](https://opencode.ai): pilih elem
 ![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-211f1d?logo=googlechrome&logoColor=white)
 ![Firefox 140+](https://img.shields.io/badge/Firefox-140%2B-211f1d?logo=firefox&logoColor=white)
 ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-211f1d?logo=nodedotjs&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-92%20passing-e58a58)
+![Tests](https://img.shields.io/badge/tests-97%20passing-e58a58)
 ![Bridge lokal](https://img.shields.io/badge/bridge-127.0.0.1-e58a58)
 
 <table>
@@ -28,6 +28,10 @@ Side panel Chrome & Firefox untuk [OpenCode V2](https://opencode.ai): pilih elem
 ## Fitur
 
 - **Pilih elemen, lihat sedang diproses.** Overlay di halaman target mengikuti elemen selama OpenCode mengerjakannya, tetap ada saat halaman di-refresh atau reload HMR, lalu hilang sendiri saat selesai, gagal, atau dihentikan.
+- **Overlay, modal & Shadow DOM ikut terinspeksi.** Highlight picker dan overlay proses berada di top layer browser (Popover API), jadi tetap terlihat di atas `<dialog>.showModal()`, popover, portal, dan elemen di dalam shadow DOM.
+- **Pilih banyak elemen sekaligus.** Aktifkan toggle **Banyak** atau Shift+klik di halaman untuk mengumpulkan beberapa elemen (tanpa batas jumlah), lalu kirim satu instruksi untuk semuanya.
+- **Mode Plan & Build.** Beralih antara agent OpenCode `plan` (analisis/rencana, tanpa edit) dan `build` (menerapkan perubahan) di sesi OpenCode yang sama, sehingga konteks tidak perlu diulang.
+- **Lampiran gambar.** Paste gambar dari clipboard, drag & drop file gambar ke panel, atau klik **Gambar** di composer. Gambar dikirim bersama prompt sebagai lampiran.
 - **Project terdeteksi otomatis.** Tidak ada isian path folder manual. Bridge mencocokkan URL halaman, hostname `.test`, atau port dev server dengan folder di web root, lalu mengingat hasilnya.
 - **Percakapan yang tenang.** Hanya jawaban asisten dan baris aktivitas tool ringkas yang tampil. Proses berpikir tidak dirender; detail input/output tool dibuka saat diklik.
 - **Pertanyaan OpenCode bisa dijawab.** Saat tool `question` meminta konfirmasi (mis. pilih halaman target), side panel/sidebar menampilkan kartu pilihan jawaban lengkap dengan opsi, deskripsi, dan jawaban bebas. Tidak perlu membuka OpenCode desktop untuk menjawab.
@@ -181,9 +185,10 @@ Framework dikenali dari `package.json` / `composer.json` dan file penanda (`arti
 
 ### Elemen & highlight proses
 
-- **Pilih elemen / Pilih ulang** menyuntikkan picker ke tab aktif. Picker menangkap `tag`, `id`, `classes`, `selector` CSS unik, teks singkat, atribut terpilih, `rect`, URL/title halaman, dan thumbnail screenshot bila `captureVisibleTab` diizinkan.
+- **Pilih elemen / Pilih ulang** menyuntikkan picker ke tab aktif. Picker menangkap `tag`, `id`, `classes`, `selector` CSS unik, teks singkat, atribut terpilih, `rect`, URL/title halaman, dan thumbnail screenshot bila `captureVisibleTab` diizinkan. Elemen di dalam open shadow DOM disimpan beserta `shadowPath` lintas shadow root.
 - Panel elemen berada tepat di atas kolom instruksi dan bisa diciutkan. Tombol **Hapus** (X) membersihkan pilihan.
-- Begitu instruksi dikirim, halaman target menampilkan kotak highlight dan label fase (mis. *Menerapkan perubahan*) di elemen tersebut sampai eksekusi selesai, gagal, atau dihentikan. Overlay disimpan background (service worker Chrome / event page Firefox) di `storage.session` dan disuntik ulang setelah halaman selesai dimuat, jadi tetap ada saat refresh atau reload HMR. Overlay juga mencari ulang selector-nya bila elemen baru dirender belakangan.
+- **Pilih banyak:** aktifkan **Banyak** sebelum memilih (semua klik menambah dan picker tetap aktif sampai **Esc** atau **Selesai**), atau **Shift+klik** di halaman walau toggle mati. Daftar elemen tampil berurutan di panel, bisa di-scroll dengan tinggi terbatas, tiap elemen bisa dibuka detailnya atau dihapus, dan panelnya bisa diciutkan/dibuka lagi lewat tombol panah di ringkasan. Semua elemen dikirim dalam satu blok `<element_context>` bernomor.
+- Begitu instruksi dikirim, halaman target menampilkan kotak highlight dan label fase (mis. *Menerapkan perubahan*) di elemen tersebut sampai eksekusi selesai, gagal, atau dihentikan. Overlay disimpan background (service worker Chrome / event page Firefox) di `storage.session` dan disuntik ulang setelah halaman selesai dimuat, jadi tetap ada saat refresh atau reload HMR. Overlay juga mencari ulang selector-nya bila elemen baru dirender belakangan. Hanya ada satu highlight aktif per tab; memilih elemen lain lalu mengirim prompt baru memindahkan highlight ke elemen terbaru tanpa menumpuk highlight lama.
 - Side panel/sidebar menampilkan penanda `Diproses` di panel elemen dan chip `Disorot` di atas kolom instruksi.
 - Akses situs: `localhost`/`127.0.0.1` diizinkan lewat `host_permissions`; domain dev lain meminta izin situs saat tombol ditekan (`optional_host_permissions`) — Chrome menampilkan dialog izin, Firefox meminta izin saat klik **Pilih elemen** (atau bisa diaktifkan dari `about:addons`).
 
@@ -222,7 +227,9 @@ Indikator di samping judul sesi aktif menampilkan `terpakai / batas context wind
 ### Model & sesi
 
 - **Pemilih model** berupa tombol ringkas di kiri bawah kolom instruksi. Popover-nya memakai backdrop gelap + blur seperti dialog Pengaturan, berisi pencarian model, filter provider, daftar model per provider (model nonaktif/deprecated ditandai dan tidak bisa dipilih), chip varian untuk model aktif, tombol refresh, info *Default OpenCode* & *Default project*, serta aksi **Jadikan default project** / **Hapus default**.
-- **Konteks tambahan** dibuka lewat tombol **Konteks** di bar bawah composer; **Screenshot** dilampirkan lewat chip di atas composer. Model tanpa dukungan gambar memblokir lampiran screenshot dengan peringatan; model tanpa tool calling memberi peringatan saat dipilih.
+- **Konteks tambahan** dibuka lewat tombol **Konteks** di bar bawah composer; **Screenshot** dilampirkan lewat chip di atas composer. Model tanpa dukungan gambar memblokir lampiran screenshot/gambar dengan peringatan; model tanpa tool calling memberi peringatan saat dipilih.
+- **Gambar:** paste gambar dari clipboard ke kolom instruksi, drag & drop file gambar ke panel, atau klik tombol **Gambar** untuk memilih file. Pratinjau muncul di atas composer dan bisa dihapus satu per satu/sekaligus. Gambar besar di-downscale (maks. sisi 1600 px) sebelum dikirim sebagai `files` pada `session.prompt`.
+- **Mode Plan / Build:** toggle di bar composer memilih agent OpenCode. **Build** (default) menerapkan perubahan; **Plan** hanya menganalisis dan menyusun rencana. Pada sesi lokal pilihan disimpan dan dipakai saat `session.create`; pada sesi OpenCode yang sudah ada memanggil `agent.switch` dan tersinkron lewat event `session.agent.selected`. Toggle dinonaktifkan selama sesi sedang berjalan.
 - **Stop** (saat sesi berjalan) memanggil `session.interrupt`. `Enter` mengirim, `Shift+Enter` baris baru.
 - **Switcher sesi** menampilkan judul, project, waktu update, preview pesan terakhir, status berjalan, dan penanda sesi OpenCode hilang; ada pencarian, **ganti nama**, **duplikat** (fork sesi OpenCode), **hapus salinan lokal**, dan **sesi baru**.
 - **Hapus hanya menghapus salinan lokal** (metadata + cache). Sesi OpenCode di komputer tidak disentuh.
@@ -288,15 +295,19 @@ Lalu ubah Bridge WebSocket URL di Pengaturan menjadi `ws://127.0.0.1:47832/ws` (
 
 ## Testing
 
-- **Unit** (`npm test`): 24 test bridge (deteksi project manual, `project.locate` via URL path / hostname / port / cache, resolusi CLI OpenCode di balik shim `.cmd` Windows, auth/RPC/broadcast WebSocket, HTTP streaming transport Firefox + allowlist origin) + 68 test extension (reducer event OpenCode, konversi & merge timeline, context builder, session repository, progress mapper, normalisasi & validasi form pertanyaan, persistensi `tabId` seleksi, akses API lintas-browser `browser`/`chrome`, transport HTTP streaming bridge, pola origin izin situs, manifest Chrome/Firefox).
-- **E2E** (`npm run test:e2e`): 7 test Playwright dengan Chromium persistent context, `extension/dist`, dan fake bridge in-process:
+- **Unit** (`npm test`): 24 test bridge (deteksi project manual, `project.locate` via URL path / hostname / port / cache, resolusi CLI OpenCode di balik shim `.cmd` Windows, auth/RPC/broadcast WebSocket, HTTP streaming transport Firefox + allowlist origin) + 73 test extension (reducer event OpenCode, konversi & merge timeline, context builder termasuk multi-elemen & lampiran gambar, session repository + migrasi `selectedElement`, progress mapper, normalisasi & validasi form pertanyaan, persistensi `tabId`/`shadowPath` seleksi, akses API lintas-browser `browser`/`chrome`, transport HTTP streaming bridge, pola origin izin situs, manifest Chrome/Firefox).
+- **E2E** (`npm run test:e2e`): 12 test Playwright dengan Chromium persistent context, `extension/dist`, dan fake bridge in-process:
   1. alur side panel lengkap: onboarding → Pengaturan → streaming teks/tool/reasoning → Stop → ganti model + varian → seleksi elemen → delta konteks elemen → lampiran screenshot → blokir model non-vision → sesi baru/rename/duplikat/fork/hapus/switch + resync → indikator konteks sesi (`12K / 200K` → `128K` → `64K`);
   2. persistensi sesi, timeline, dan model setelah browser ditutup–dibuka lagi;
   3. sesi OpenCode hilang → banner → handoff `<session_handoff>` ke sesi OpenCode baru;
   4. bridge restart → reconnect → resync; token salah → pesan error; token benar → tersambung lagi;
-  5. highlight proses: overlay muncul di elemen target, label fase mengikuti progres, tetap ada setelah halaman di-refresh, lalu hilang saat eksekusi selesai;
+  5. highlight proses: overlay muncul di elemen target, label fase mengikuti progres, tetap ada setelah halaman di-refresh, pindah ke elemen baru tanpa tumpang tindih saat prompt berikutnya, lalu hilang saat eksekusi selesai;
   6. form pertanyaan: pilih opsi, kirim jawaban bebas, pulihkan form yang menunggu setelah panel di-reload, lalu lewati (cancel);
-  7. smoke: extension termuat dan side panel tampil.
+  7. picker top-layer: modal `<dialog>.showModal()`, shadow DOM, multi-select dan Shift+klik;
+  8. lampiran gambar composer: file picker, paste clipboard, drag & drop, hapus, lalu terkirim sebagai `files`; highlight proses hilang saat modal ditutup (baik `visibility`/`opacity` maupun `<dialog>` native);
+  9. daftar banyak elemen: tinggi panel terbatas, daftar bisa di-scroll, detail per elemen, dan tombol minimize/expand;
+  10. mode Plan & Build: `session.create` memakai agent `plan`, switch ke `build` via `agent.switch`, dan tersimpan di sesi yang sama;
+  11. smoke: extension termuat dan side panel tampil.
 
 Screenshot hasil E2E tersimpan di `e2e/screens/` (diabaikan git). Screenshot yang dipakai README ada di `docs/screenshots/`.
 
@@ -352,6 +363,8 @@ Ikon dibuat dengan `opencode/muse-image-2.0` dari mark OpenCode ditambah bracket
 | Kirim instruksi | `session.prompt({ sessionID, text, files, metadata, resume: true })` |
 | Stop | `session.interrupt({ sessionID })` |
 | Ganti model | `session.switchModel({ sessionID, model })` lalu `session.get` untuk verifikasi |
+| Daftar agent | `agent.list({ location: { directory } })` (metadata agent disaring) |
+| Ganti mode Plan/Build | `session.switchAgent({ sessionID, agent })` lalu `session.get` untuk verifikasi |
 | Rename | `session.update({ sessionID, title })` |
 | Duplikat | `session.fork({ sessionID })` |
 | Modified files | `session.diff({ sessionID })` |
@@ -365,7 +378,7 @@ Katalog model pada lokasi baru bisa sesaat kosong saat pemanasan; bridge melakuk
 
 ### Manajemen konteks & session
 
-- **Session lokal** (`inspector.sessions` di `storage.local`): `id`, `title`, `projectId/Name`, `directory`, `opencodeSessionId`, `opencodeMissing`, `selectedElement` (termasuk `tabId`), `lastSentElementFingerprint`, `handoffSummary`, `model`, `modifiedFiles`, `diffFiles`, `executionHistory`, `lastMessagePreview`, `contextUsage`, `status`, `needsResync`, `createdAt`, `updatedAt`.
+- **Session lokal** (`inspector.sessions` di `storage.local`): `id`, `title`, `projectId/Name`, `directory`, `opencodeSessionId`, `opencodeMissing`, `selectedElements` (tiap elemen termasuk `tabId` dan `shadowPath` bila ada; data lama `selectedElement` dimigrasikan), `lastSentElementFingerprint`, `handoffSummary`, `agent`, `model`, `modifiedFiles`, `diffFiles`, `executionHistory`, `lastMessagePreview`, `contextUsage`, `status`, `needsResync`, `createdAt`, `updatedAt`.
 - **Timeline** di-cache di IndexedDB (`opencode-inspector` / store `timelines`), di-flush saat prompt terkirim, eksekusi selesai, dan handoff.
 - **Sesi OpenCode dibuat malas (lazy)**: `session.create` dipanggil saat instruksi pertama dikirim (atau saat model diganti pada sesi yang sudah punya ID OpenCode). Memilih model sebelumnya hanya menyimpan pilihan lokal.
 - **Judul** otomatis diambil dari instruksi pertama (maks. 52 karakter) lalu disinkronkan ke OpenCode; rename manual dikirim lewat `session.update`.

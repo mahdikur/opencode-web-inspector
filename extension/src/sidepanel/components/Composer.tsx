@@ -1,6 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+} from 'react';
 import { effectiveModelFrom, selectActiveSession, useInspector } from '../../app/store';
+import { imageFileToAttachment, isImageFile } from '../../core/attachments';
 import { formatContextWindow, formatModelLabel, providerName, truncate } from '../../core/format';
+import { newId } from '../../core/ids';
+import type { ComposerAttachment } from '../../core/types';
 import { ChevronDownIcon, CrosshairIcon, ImageIcon, LayersIcon, SendIcon, StopIcon, XIcon } from './Icons';
 import { ModelSelector } from './ModelSelector';
 
@@ -17,6 +27,10 @@ export function Composer() {
   const defaultModel = useInspector((s) => s.defaultModel);
   const effective = useMemo(() => effectiveModelFrom(session, models, defaultModel), [session, models, defaultModel]);
   const modelsLoading = useInspector((s) => s.modelsLoading);
+  const agents = useInspector((s) => s.agents);
+  const agentsLoading = useInspector((s) => s.agentsLoading);
+  const refreshAgents = useInspector((s) => s.refreshAgents);
+  const switchAgent = useInspector((s) => s.switchAgent);
   const modelSelectorOpen = useInspector((s) => s.modelSelectorOpen);
   const draft = useInspector((s) => s.composerDraft);
   const setDraft = useInspector((s) => s.setComposerDraft);
@@ -26,35 +40,135 @@ export function Composer() {
   const setSettingsOpen = useInspector((s) => s.setSettingsOpen);
   const reconnectBridge = useInspector((s) => s.reconnectBridge);
   const picking = useInspector((s) => s.picking);
+  const composerAttachments = useInspector((s) => s.composerAttachments);
+  const addComposerAttachments = useInspector((s) => s.addComposerAttachments);
+  const removeComposerAttachment = useInspector((s) => s.removeComposerAttachment);
+  const clearComposerAttachments = useInspector((s) => s.clearComposerAttachments);
+  const pushToast = useInspector((s) => s.pushToast);
 
   const [extraOpen, setExtraOpen] = useState(false);
   const [extraText, setExtraText] = useState('');
   const [attachScreenshot, setAttachScreenshot] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [switchingMode, setSwitchingMode] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const element = session?.selectedElement ?? null;
+  const elements = session?.selectedElements ?? [];
+  const element = elements[0] ?? null;
   const running = session?.status === 'running';
   const hasToken = Boolean(settings.token.trim());
   const hasProject = Boolean(project);
   const bridgeReady = bridgeLink === 'connected';
   const opencodeReady = opencode.state === 'connected';
+  const currentAgent = session?.agent ?? 'build';
+  const planAgent = agents.find((agent) => agent.id === 'plan');
+  const buildAgent = agents.find((agent) => agent.id === 'build');
 
   useEffect(() => {
     setAttachScreenshot(false);
     setExtraOpen(false);
     setExtraText('');
+    setSwitchingMode(null);
   }, [activeSessionId]);
 
-  const elementStamp = element?.capturedAt ?? 0;
   useEffect(() => {
-    if (!element?.screenshot) setAttachScreenshot(false);
-  }, [elementStamp, element?.screenshot]);
+    if (session && agents.length === 0 && !agentsLoading) {
+      void refreshAgents(undefined, false);
+    }
+  }, [session, agents.length, agentsLoading, refreshAgents]);
+
+  const elementsStamp = elements.map((item) => item.capturedAt).join(',');
+  const hasAnyScreenshot = elements.some((item) => Boolean(item.screenshot));
+  useEffect(() => {
+    if (!hasAnyScreenshot) setAttachScreenshot(false);
+  }, [elementsStamp, hasAnyScreenshot]);
 
   useEffect(() => {
     if (!running) setStopping(false);
   }, [running]);
+
+  const ingestFiles = useCallback(
+    async (files: File[]) => {
+      if (!files.length) return;
+      const images = files.filter(isImageFile);
+      if (!images.length) {
+        pushToast('warning', 'Hanya file gambar yang bisa dilampirkan ke prompt.');
+        return;
+      }
+      const items = (
+        await Promise.all(images.map((file) => imageFileToAttachment(file, newId('img'))))
+      ).filter((item): item is ComposerAttachment => item !== null);
+      if (items.length) addComposerAttachments(items);
+      if (items.length < files.length) {
+        pushToast('info', `${files.length - items.length} file non-gambar diabaikan.`);
+      }
+    },
+    [addComposerAttachments, pushToast],
+  );
+
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (event: DragEvent): boolean => {
+      const types = event.dataTransfer?.types;
+      return Boolean(types && Array.from(types).includes('Files'));
+    };
+    const onDragEnter = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      depth += 1;
+      setDragActive(true);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragActive(false);
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      depth = 0;
+      setDragActive(false);
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length) void ingestFiles(files);
+    };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [ingestFiles]);
+
+  const handlePaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    if (!files.length) return;
+    event.preventDefault();
+    void ingestFiles(files);
+  };
+
+  const handleFileInput = (files: FileList | null) => {
+    if (!files?.length) return;
+    void ingestFiles(Array.from(files));
+  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -72,6 +186,7 @@ export function Composer() {
     try {
       const ok = await sendPrompt(draft, {
         attachScreenshot,
+        attachments: composerAttachments,
         extraContext: extraOpen ? extraText : undefined,
       });
       if (ok) {
@@ -79,6 +194,7 @@ export function Composer() {
         setExtraText('');
         setExtraOpen(false);
         setAttachScreenshot(false);
+        clearComposerAttachments();
         requestAnimationFrame(() => textareaRef.current?.focus());
       }
     } finally {
@@ -94,6 +210,25 @@ export function Composer() {
     } finally {
       // If the session stops meanwhile the effect above clears `stopping`; otherwise reset shortly.
       setTimeout(() => setStopping(false), 1500);
+    }
+  };
+
+  const handleSwitchMode = async (agent: string) => {
+    if (
+      switchingMode ||
+      !session ||
+      running ||
+      currentAgent === agent ||
+      !bridgeReady ||
+      !opencodeReady
+    ) {
+      return;
+    }
+    setSwitchingMode(agent);
+    try {
+      await switchAgent(agent);
+    } finally {
+      setSwitchingMode(null);
     }
   };
 
@@ -122,7 +257,13 @@ export function Composer() {
     <div className="composer-wrap">
       {modelSelectorOpen && session ? <ModelSelector /> : null}
 
-      <div className="composer">
+      <div className={`composer ${dragActive ? 'drag-active' : ''}`}>
+        {dragActive ? (
+          <div className="composer-drop-hint" role="status">
+            <ImageIcon size={14} /> Lepaskan gambar untuk melampirkan
+          </div>
+        ) : null}
+
         {session?.handoffSummary ? (
           <div className="composer-note">
             <LayersIcon size={12} />
@@ -130,11 +271,20 @@ export function Composer() {
           </div>
         ) : null}
 
-        {element ? (
+        {elements.length > 0 ? (
           <div className="composer-chips">
-            <span className="chip" title={`${element.selector} · ${element.component?.name ?? 'elemen terpilih'}`}>
+            <span
+              className="chip"
+              title={elements
+                .map((item) => `${item.selector}${item.component?.name ? ` · ${item.component.name}` : ''}`)
+                .join('\n')}
+            >
               <CrosshairIcon size={11} />
-              <span className="chip-text">{truncate(element.selector, 34)}</span>
+              <span className="chip-text">
+                {elements.length > 1
+                  ? `${truncate(elements[0]!.selector, 24)} +${elements.length - 1}`
+                  : truncate(element!.selector, 34)}
+              </span>
             </span>
             {running ? (
               <span className="chip chip-live" title="Elemen disorot di halaman sampai proses selesai">
@@ -144,12 +294,12 @@ export function Composer() {
             <button
               type="button"
               className={`chip clickable ${attachScreenshot ? 'active' : ''}`}
-              disabled={!element.screenshot}
+              disabled={!hasAnyScreenshot}
               title={
-                element.screenshot
+                hasAnyScreenshot
                   ? attachScreenshot
-                    ? 'Screenshot akan dilampirkan pada instruksi ini'
-                    : 'Lampirkan screenshot elemen pada instruksi ini'
+                    ? `Screenshot ${elements.length > 1 ? `${elements.filter((item) => item.screenshot).length} elemen ` : ''}akan dilampirkan pada instruksi ini`
+                    : `Lampirkan screenshot ${elements.length > 1 ? 'semua elemen terpilih' : 'elemen'} pada instruksi ini`
                   : 'Screenshot belum tersedia untuk elemen ini'
               }
               aria-pressed={attachScreenshot}
@@ -157,6 +307,40 @@ export function Composer() {
             >
               <ImageIcon size={11} /> Screenshot
             </button>
+          </div>
+        ) : null}
+
+        {composerAttachments.length > 0 ? (
+          <div className="composer-attachments" aria-label="Gambar terlampir">
+            {composerAttachments.map((item) => (
+              <div
+                className="attachment-chip"
+                key={item.id}
+                title={`${item.name} · ${Math.max(1, Math.round(item.size / 1024))} KB`}
+              >
+                <img className="attachment-thumb" src={item.dataUrl} alt={item.name} />
+                <span className="attachment-name">{truncate(item.name, 18)}</span>
+                <button
+                  type="button"
+                  className="attachment-remove"
+                  title="Hapus gambar"
+                  aria-label={`Hapus ${item.name}`}
+                  onClick={() => removeComposerAttachment(item.id)}
+                >
+                  <XIcon size={11} />
+                </button>
+              </div>
+            ))}
+            {composerAttachments.length > 1 ? (
+              <button
+                type="button"
+                className="chip clickable"
+                title="Hapus semua gambar terlampir"
+                onClick={clearComposerAttachments}
+              >
+                Hapus semua
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -223,6 +407,7 @@ export function Composer() {
             className="prompt-input"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -230,16 +415,48 @@ export function Composer() {
               }
             }}
             placeholder={
-              element
-                ? `Ubah ${element.selector}…`
+              elements.length > 0
+                ? currentAgent === 'plan'
+                  ? `Rencanakan perubahan ${elements.length > 1 ? `${elements.length} elemen` : element!.selector}…`
+                  : `Ubah ${elements.length > 1 ? `${elements.length} elemen` : element!.selector}…`
                 : !session && !hasProject
                   ? 'Buka halaman project lokal, lalu pilih elemen…'
-                  : 'Tulis instruksi untuk OpenCode…'
+                  : currentAgent === 'plan'
+                    ? 'Tulis permintaan rencana untuk OpenCode…'
+                    : 'Tulis instruksi untuk OpenCode…'
             }
             rows={1}
             aria-label="Instruksi untuk OpenCode"
           />
           <div className="composer-bar">
+            <div className="mode-toggle" role="group" aria-label="Mode OpenCode">
+              {(['build', 'plan'] as const).map((mode) => {
+                const name =
+                  mode === 'plan' ? (planAgent?.name ?? 'Plan') : (buildAgent?.name ?? 'Build');
+                const active = currentAgent === mode;
+                const info = mode === 'plan' ? planAgent : buildAgent;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`mode-btn mode-${mode} ${active ? 'active' : ''}`}
+                    title={
+                      mode === 'plan'
+                        ? info?.description || 'Plan: analisis dan susun rencana tanpa mengubah file'
+                        : info?.description || 'Build: terapkan perubahan file'
+                    }
+                    aria-pressed={active}
+                    aria-label={`Mode ${name}`}
+                    disabled={!session || running || Boolean(switchingMode) || !bridgeReady || !opencodeReady}
+                    onClick={() => void handleSwitchMode(mode)}
+                  >
+                    {switchingMode === mode ? <span className="spinner tiny" /> : null}
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               className={`model-button ${modelSelectorOpen ? 'open' : ''}`}
@@ -271,6 +488,27 @@ export function Composer() {
             >
               <LayersIcon size={12} /> Konteks
             </button>
+
+            <button
+              type="button"
+              className="bar-toggle"
+              title="Lampirkan gambar — bisa juga paste dari clipboard atau drag & drop file"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImageIcon size={12} /> Gambar
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              aria-label="Pilih file gambar"
+              onChange={(e) => {
+                handleFileInput(e.target.files);
+                e.target.value = '';
+              }}
+            />
 
             <span className="composer-bar-spacer" />
 
